@@ -29,6 +29,27 @@ import type {
   VodDetail
 } from '@shared/types'
 
+// 分类目录、多个标签和后台预取可以并发。每次调用只接收自己的中间结果。
+const categoryListeners = new Map<string, (value: unknown) => void>()
+ipcRenderer.on(IPC.categoryProgress, (_event, id: string, value: unknown) => {
+  categoryListeners.get(id)?.(value)
+})
+
+async function requestCategory<T>(
+  channel: typeof IPC.categoryList | typeof IPC.categoryBrowse,
+  args: unknown[],
+  onProgress?: (partial: T) => void
+): Promise<T> {
+  if (!onProgress) return ipcRenderer.invoke(channel, ...args)
+  const id = crypto.randomUUID()
+  categoryListeners.set(id, (value) => onProgress(value as T))
+  try {
+    return await ipcRenderer.invoke(channel, ...args, id)
+  } finally {
+    categoryListeners.delete(id)
+  }
+}
+
 const api = {
   info: (): Promise<AppInfo> => ipcRenderer.invoke(IPC.appInfo),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IPC.openExternal, url),
@@ -45,7 +66,7 @@ const api = {
       ipcRenderer.invoke(IPC.sourcesAdd, input),
     update: (
       id: string,
-      patch: Partial<Pick<ConfigSource, 'name' | 'url' | 'enabled'>>
+      patch: Partial<Pick<ConfigSource, 'name' | 'url' | 'enabled' | 'allowJs' | 't4Endpoints'>>
     ): Promise<ConfigSource> => ipcRenderer.invoke(IPC.sourcesUpdate, id, patch),
     remove: (id: string): Promise<void> => ipcRenderer.invoke(IPC.sourcesRemove, id),
     sync: (id: string): Promise<ConfigSource> => ipcRenderer.invoke(IPC.sourcesSync, id),
@@ -84,9 +105,10 @@ const api = {
   },
 
   category: {
-    list: (): Promise<CategoryBucket[]> => ipcRenderer.invoke(IPC.categoryList),
-    browse: (bucket: string, sub = '', page = 1): Promise<CategoryPage> =>
-      ipcRenderer.invoke(IPC.categoryBrowse, bucket, sub, page)
+    list: (onProgress?: (partial: CategoryBucket[]) => void): Promise<CategoryBucket[]> =>
+      requestCategory(IPC.categoryList, [], onProgress),
+    browse: (bucket: string, sub = '', page = 1, onProgress?: (partial: CategoryPage) => void): Promise<CategoryPage> =>
+      requestCategory(IPC.categoryBrowse, [bucket, sub, page], onProgress)
   },
 
   home: {
@@ -129,7 +151,7 @@ const api = {
   parse: {
     list: (): Promise<ParseInfo[]> => ipcRenderer.invoke(IPC.parseList),
     /** 网页型地址走解析换直链；直链会原样返回（direct=true） */
-    resolve: (url: string, options?: { flag?: string; prefer?: string }): Promise<ParseResult> =>
+    resolve: (url: string, options?: { siteKey?: string; flag?: string; prefer?: string }): Promise<ParseResult> =>
       ipcRenderer.invoke(IPC.parseResolve, url, options ?? {}),
     test: (url: string, target?: string): Promise<ParseTestResult> =>
       ipcRenderer.invoke(IPC.parseTest, url, target),

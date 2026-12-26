@@ -2,12 +2,14 @@ import * as cheerio from 'cheerio'
 import type { Cheerio } from 'cheerio'
 import type { AnyNode } from 'domhandler'
 import type { Episode, Line, Site, Vod, VodDetail } from '@shared/types'
-import { asArray, buildCmsUrl, isCmsOk } from './cms'
-import { fetchText, parseLooseJson } from './http'
+import { asArray, isCmsOk } from './cms'
+import { fetchText } from './http'
 import { cmsItemToVod } from './search'
-import { extract, selectAll } from './htmlRules'
+import { absolutize, extract, selectAll } from './htmlRules'
 import { getSettings } from './settings'
-import { getSite, resolveHeader } from './sites'
+import { getSite } from './sites'
+import { hasCatalog, requestVod, resolveHeader } from './vod'
+import { detailXbpq } from './xbpq'
 
 /**
  * 把苹果CMS 的 vod_play_from / vod_play_url 拆成线路与剧集。
@@ -41,11 +43,7 @@ export function parseLines(from: string, url: string, note = ''): Line[] {
 }
 
 async function detailCms(site: Site, vodId: string): Promise<VodDetail> {
-  const timeout = site.timeout ?? (await getSettings()).timeout
-  const url = buildCmsUrl(site, { ac: 'detail', ids: vodId })
-  const header = await resolveHeader(site, url)
-  const text = await fetchText(url, { header, timeout })
-  const payload = parseLooseJson<Record<string, unknown>>(text)
+  const payload = await requestVod(site, { ac: 'detail', ids: vodId })
   if (!isCmsOk(payload)) {
     throw new Error(`接口返回异常：${String(payload?.msg ?? 'code 非成功')}`)
   }
@@ -54,10 +52,16 @@ async function detailCms(site: Site, vodId: string): Promise<VodDetail> {
 
   const base = cmsItemToVod(raw, site)
   const s = (v: unknown): string => (v === undefined || v === null ? '' : String(v))
+  const lines = parseLines(s(raw.vod_play_from), s(raw.vod_play_url), s(raw.vod_play_note))
+  if (site.protocol === 'cms' || site.protocol === 'xml') {
+    for (const line of lines) for (const ep of line.episodes) {
+      if (/^(?:\/|\.\.?\/)/.test(ep.url)) ep.url = absolutize(ep.url, site.api)
+    }
+  }
   return {
     ...base,
     vod_content: s(raw.vod_content ?? raw.vod_blurb ?? '').replace(/<[^>]+>/g, '').trim(),
-    lines: parseLines(s(raw.vod_play_from), s(raw.vod_play_url), s(raw.vod_play_note))
+    lines
   }
 }
 
@@ -89,7 +93,7 @@ async function detailHtml(site: Site, vodId: string): Promise<VodDetail> {
       const episodes: Episode[] = []
       selectAll($, node as unknown as Cheerio<AnyNode>, rules.playItem).each((_j, a) => {
         const anchor = $(a)
-        const url = (anchor.attr('href') ?? '').trim()
+        const url = absolutize(anchor.attr('href') ?? '', vodId)
         const label = anchor.text().replace(/\s+/g, ' ').trim()
         if (!url) return
         episodes.push({
@@ -112,7 +116,7 @@ async function detailHtml(site: Site, vodId: string): Promise<VodDetail> {
     const episodes: Episode[] = []
     selectAll($, scope, rules.playItem).each((_j, a) => {
       const anchor = $(a)
-      const url = (anchor.attr('href') ?? '').trim()
+      const url = absolutize(anchor.attr('href') ?? '', vodId)
       const label = anchor.text().replace(/\s+/g, ' ').trim()
       if (!url) return
       episodes.push({ name: label || `第${episodes.length + 1}集`, url, index: episodes.length })
@@ -148,7 +152,8 @@ export async function getVodDetail(siteKey: string, vodId: string): Promise<VodD
   if (site.unsupported) throw new Error(site.unsupported)
   if (!vodId) throw new Error('缺少影片 id')
 
-  if (site.type === 3 || site.type === 4) return detailCms(site, vodId)
-  if (site.type === 1) return detailHtml(site, vodId)
+  if (hasCatalog(site)) return detailCms(site, vodId)
+  if (site.protocol === 'html') return detailHtml(site, vodId)
+  if (site.protocol === 'xbpq') return detailXbpq(site, vodId)
   throw new Error(site.unsupported ?? '该类型暂不支持获取详情')
 }

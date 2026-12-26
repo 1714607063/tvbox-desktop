@@ -19,6 +19,23 @@ async function saveSources(list: ConfigSource[]): Promise<void> {
   writeStore(NAME, list)
 }
 
+function restore(source: ConfigSource): ParsedConfig {
+  return parseConfig(source.raw, {
+    sourceId: source.id, sourceName: source.name, kind: source.kind, allowJs: source.allowJs,
+    t4Endpoints: source.t4Endpoints
+  })
+}
+
+function counts(parsed: ParsedConfig) {
+  return {
+    siteCount: parsed.sites.length,
+    supportedCount: parsed.sites.filter((site) => !site.unsupported).length,
+    jsCount: parsed.sites.filter((site) => site.protocol === 'js').length,
+    liveCount: parsed.lives.length,
+    parseCount: parsed.parses.length
+  }
+}
+
 /** 启动时用上次成功的原始配置回填缓存，做到「首屏不等网络」 */
 export async function hydrate(): Promise<void> {
   if (hydrated) return
@@ -27,10 +44,9 @@ export async function hydrate(): Promise<void> {
   for (const source of list) {
     if (!source.enabled || !source.raw) continue
     try {
-      parsedCache.set(
-        source.id,
-        parseConfig(source.raw, { sourceId: source.id, sourceName: source.name })
-      )
+      const parsed = restore(source)
+      parsedCache.set(source.id, parsed)
+      Object.assign(source, counts(parsed))
     } catch (err) {
       console.warn(`[sources] 回填 ${source.name} 失败`, err)
     }
@@ -82,16 +98,35 @@ function guessName(url: string, kind: 'url' | 'file'): string {
 
 export async function updateSource(
   id: string,
-  patch: Partial<Pick<ConfigSource, 'name' | 'url' | 'enabled'>>
+  patch: Partial<Pick<ConfigSource, 'name' | 'url' | 'enabled' | 'allowJs' | 't4Endpoints'>>
 ): Promise<ConfigSource> {
   const list = await listSources()
   const idx = list.findIndex((s) => s.id === id)
   if (idx < 0) throw new Error('配置源不存在')
   const next: ConfigSource = { ...list[idx], ...patch }
-  if (patch.url) next.kind = /^https?:\/\//i.test(patch.url) ? 'url' : 'file'
+  if (patch.t4Endpoints) {
+    for (const value of Object.values(patch.t4Endpoints)) {
+      const url = URL.parse(value)
+      if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) {
+        throw new Error('请填写不含账号密码的 HTTP(S) 接口地址')
+      }
+    }
+  }
+  if (patch.url !== undefined && patch.url.trim() !== list[idx].url) {
+    next.url = patch.url.trim()
+    if (!next.url) throw new Error('地址不能为空')
+    next.kind = /^https?:\/\//i.test(next.url) ? 'url' : 'file'
+    // 授权只针对当前地址，不让新地址继承原订阅的脚本权限。
+    Object.assign(next, { allowJs: false, t4Endpoints: undefined, raw: undefined, lastSync: 0, siteCount: 0,
+      jsCount: 0, supportedCount: 0, liveCount: 0, parseCount: 0, error: undefined, notice: undefined })
+  }
+  if (next.enabled && next.raw) {
+    const parsed = restore(next)
+    parsedCache.set(id, parsed)
+    Object.assign(next, counts(parsed))
+  } else parsedCache.delete(id)
   list[idx] = next
   await saveSources(list)
-  if (patch.enabled === false) parsedCache.delete(id)
   return next
 }
 
@@ -108,24 +143,28 @@ export async function syncSource(id: string): Promise<ConfigSource> {
   const source = list[idx]
   const settings = await getSettings()
 
-  const next: ConfigSource = { ...source }
-  try {
-    const parsed = await loadConfigSource(source, settings.timeout)
-    parsedCache.set(source.id, parsed)
-    next.raw = parsed.raw
+  const result = await loadConfigSource(source, settings.timeout)
+    .then((parsed) => ({ parsed, error: undefined }))
+    .catch((err: Error) => ({ parsed: undefined, error: err.message }))
+  // 同步期间可能修改了授权、订阅地址或删除了订阅，合并到最新状态。
+  const current = await listSources()
+  const currentIndex = current.findIndex((s) => s.id === id)
+  if (currentIndex < 0) throw new Error('配置源已删除')
+  const next = { ...current[currentIndex] }
+  if (next.url !== source.url) return next
+  next.error = result.error
+  if (result.parsed) {
+    next.raw = result.parsed.raw
+    const parsed = next.allowJs === source.allowJs && next.t4Endpoints === source.t4Endpoints
+      ? result.parsed : restore(next)
+    if (next.enabled) parsedCache.set(id, parsed)
     next.lastSync = Date.now()
-    next.error = undefined
-    next.name = source.name || parsed.name
+    next.name = next.name || parsed.name
     next.notice = parsed.notice
-    next.siteCount = parsed.sites.length
-    next.liveCount = parsed.lives.length
-    next.parseCount = parsed.parses.length
-  } catch (err) {
-    next.error = (err as Error).message
-    // 同步失败但本地有缓存时保留可用数据，界面只提示不中断
+    Object.assign(next, counts(parsed))
   }
-  list[idx] = next
-  await saveSources(list)
+  current[currentIndex] = next
+  await saveSources(current)
   return next
 }
 

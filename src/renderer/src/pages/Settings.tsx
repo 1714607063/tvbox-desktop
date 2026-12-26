@@ -66,10 +66,12 @@ export function Settings(): JSX.Element {
   async function saveEdit(): Promise<void> {
     if (!editing) return
     try {
-      await window.api.sources.update(editing.id, { name: editing.name, url: editing.url })
+      const changed = sources.find((s) => s.id === editing.id)?.url !== editing.url.trim()
+      await window.api.sources.update(editing.id, { name: editing.name, url: editing.url.trim() })
       setEditing(null)
       await refreshAll()
-      notify('已保存修改', 'success')
+      if (changed) await syncSource(editing.id)
+      else notify('已保存修改', 'success')
     } catch (err) {
       notify((err as Error).message, 'danger')
     }
@@ -205,16 +207,33 @@ export function Settings(): JSX.Element {
                           <span className="truncate">{source.name}</span>
                           <span className="tag tag-outline">{source.kind === 'url' ? '订阅' : '本地'}</span>
                           {source.error ? <span className="tag tag-danger">异常</span> : null}
+                          {source.notice ? <span className="tag tag-warn" title={source.notice}>订阅提示</span> : null}
                         </div>
                         <div className="list-row-sub truncate" title={source.url}>
                           {source.url}
                         </div>
                       </div>
                       <span className="fs-12 text-3 nowrap">
-                        站点 {source.siteCount} · 直播 {source.liveCount} · 解析 {source.parseCount}
+                        兼容 {source.supportedCount ?? source.siteCount}/{source.siteCount} · 直播 {source.liveCount} · 解析 {source.parseCount}
                       </span>
                       <span className="fs-12 text-3 nowrap">{relativeTime(source.lastSync)}</span>
                       <div className="list-row-actions">
+                        {source.jsCount || source.allowJs ? (
+                          <button
+                            type="button"
+                            className={source.allowJs ? 'btn btn-sm btn-primary btn-disable-js' : 'btn btn-sm'}
+                            title="只对信任的订阅开启。JS 脚本可以发起网络请求，无法直接访问本机文件。"
+                            onClick={async () => {
+                              if (!source.allowJs && !window.confirm(
+                                '允许「' + source.name + '」的 JS 站点在隔离环境运行？脚本可以发起网络请求。请只对信任的订阅开启。'
+                              )) return
+                              await window.api.sources.update(source.id, { allowJs: !source.allowJs })
+                              await refreshAll()
+                            }}
+                          >
+                            {source.allowJs ? '关闭 JS' : '允许 JS'}
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="btn btn-sm"
@@ -271,17 +290,14 @@ export function Settings(): JSX.Element {
             <div className="code-block">{JSON_SAMPLE}</div>
             <div className="fs-12 text-3" style={{ marginTop: 10, lineHeight: 1.8 }}>
               <div>
-                · <b>A 方言</b>：与安卓版 TVBox 相同的 <span className="mono">sites / lives / parses</span> 结构，
-                可直接导入现成订阅。
+                · 安卓订阅支持 XML（0）、JSON（1）、JS（3）和 T4（4），也可导入带 urls 的多仓订阅。
               </div>
               <div>
-                · <b>B 方言</b>：加上 <span className="mono">"format": "tvbox-desktop/1"</span>，
-                站点可以只写 <span className="mono">"type": "cms"</span> 或 <span className="mono">"html"</span>，
-                其余字段自动归一化。
+                · JS 脚本默认关闭。信任订阅后可点击「允许 JS」。依赖安卓 JAR、DEX 或 Python 的站点会显示原因。
               </div>
               <div>
-                · 桌面端无法运行 Java jar / dex 形式的 spider，
-                <span className="mono">type=0</span> 的站点会被标记「需 Spider」并跳过。
+                · 桌面配置可写 <span className="mono">"type": "cms"</span> 或 <span className="mono">"html"</span>。
+                旧版数字类型请保留 <span className="mono">"format": "tvbox-desktop/1"</span>。
               </div>
             </div>
           </div>
@@ -443,6 +459,8 @@ function ParseSettingsSection(): JSX.Element {
           <div className="list">
             {list.map((item) => {
               const r = results[item.url]
+              const scope = item.flags.length ? `只解析 ${item.flags.join(' / ')}` : '通配所有线路'
+              const summary = `${scope} · ${statText(item.stat)}`
               return (
                 <div className="list-row" key={item.url}>
                   <div className="list-row-main">
@@ -453,12 +471,8 @@ function ParseSettingsSection(): JSX.Element {
                       </span>
                       {item.type === 0 ? <span className="tag tag-warn">type=0 需浏览器嗅探</span> : null}
                     </div>
-                    <div className="list-row-sub mono truncate">{item.url}</div>
-                    <div className="list-row-sub">
-                      {item.flags.length ? `只解析 ${item.flags.join(' / ')}` : '通配所有线路'}
-                      {' · '}
-                      {statText(item.stat)}
-                    </div>
+                    <div className="list-row-sub mono truncate" title={item.url}>{item.url}</div>
+                    <div className="list-row-sub" title={summary}>{summary}</div>
                     {r ? (
                       <div className={`list-row-sub ${r.ok ? '' : 'text-3'}`}>
                         {r.ok ? (

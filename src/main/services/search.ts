@@ -1,10 +1,12 @@
 import * as cheerio from 'cheerio'
 import type { SearchOptions, SearchResponse, Site, SiteSearchResult, Vod } from '@shared/types'
-import { asArray, buildCmsUrl, isCmsOk } from './cms'
-import { fetchText, parseLooseJson } from './http'
+import { asArray, isCmsOk } from './cms'
+import { fetchText } from './http'
 import { absolutize, extract } from './htmlRules'
 import { getSettings } from './settings'
-import { getSites, resolveHeader } from './sites'
+import { getSites } from './sites'
+import { hasCatalog, requestVod, resolveHeader } from './vod'
+import { searchXbpq } from './xbpq'
 
 const DEFAULT_LIMIT = 30
 
@@ -39,15 +41,9 @@ export function cmsItemToVod(raw: Record<string, unknown>, site: Site): Vod {
   }
 }
 
-async function searchCms(site: Site, wd: string, limit: number, timeout: number): Promise<Vod[]> {
-  // 搜索用 ac=detail：MacCMS V10 的 detail 同时支持 wd 关键词，且一次就带回
-  // vod_play_url，省掉一次详情请求。只有配置作者在模板里写了 {ac} 时，才按
-  // TVBox 惯例填 videolist（部分老版本 CMS 只认这个写法）。
-  const ac = /\{ac\}/i.test(site.api) ? 'videolist' : 'detail'
-  const url = buildCmsUrl(site, { ac, wd, pg: 1 })
-  const header = await resolveHeader(site, url)
-  const text = await fetchText(url, { header, timeout })
-  const payload = parseLooseJson<Record<string, unknown>>(text)
+async function searchCms(site: Site, wd: string, limit: number): Promise<Vod[]> {
+  const ac = /\{ac\}/i.test(site.api) && site.type === 3 ? 'videolist' : 'detail'
+  const payload = await requestVod(site, { ac, wd, pg: 1 })
   if (!isCmsOk(payload)) {
     throw new Error(`接口返回异常：${String(payload?.msg ?? 'code 非成功')}`)
   }
@@ -106,14 +102,16 @@ export async function searchSite(
   const start = Date.now()
   if (site.unsupported) return fail(site, site.unsupported)
   if (!site.searchable) return fail(site, '该站点已关闭搜索')
-  if (!site.api) return fail(site, '站点未配置接口地址')
+  if (!site.api && site.protocol !== 'xbpq') return fail(site, '站点未配置接口地址')
 
   try {
     const timeout = site.timeout ?? (await getSettings()).timeout
     let list: Vod[]
-    if (site.type === 3 || site.type === 4) {
-      list = await searchCms(site, wd, limit, timeout)
-    } else if (site.type === 1) {
+    if (hasCatalog(site)) {
+      list = await searchCms(site, wd, limit)
+    } else if (site.protocol === 'xbpq') {
+      list = await searchXbpq(site, wd, limit)
+    } else if (site.protocol === 'html') {
       list = await searchHtml(site, wd, limit, timeout)
     } else {
       return fail(site, site.unsupported ?? '该类型暂不支持搜索')

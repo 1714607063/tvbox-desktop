@@ -30,6 +30,7 @@ export const IPC = {
 
   categoryList: 'category:list',
   categoryBrowse: 'category:browse',
+  categoryProgress: 'category:progress',
 
   liveLoad: 'live:load',
   liveResolve: 'live:resolve',

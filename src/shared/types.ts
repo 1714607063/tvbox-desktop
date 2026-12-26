@@ -3,13 +3,27 @@
  * 这里的结构同时兼容 TVBox 既有生态与桌面端扩展字段。
  */
 
-/** 站点类型：0=需spider 1=网页/规则 2=自定义 3=苹果CMS 4=CMS变体 */
-export type SiteType = 0 | 1 | 2 | 3 | 4
+/** 桌面端显示分组。保留旧编号，安卓订阅的 type 在导入时按协议映射。 */
+export type SiteType = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
+export type SiteProtocol = 'cms' | 'xml' | 't4' | 'html' | 'spider' | 'js' | 'xbpq' | 'unknown'
+export type SiteSortMode = 'speed' | 'average' | 'default'
+
+/** 测速记录保留在主进程，列表只需要汇总值。 */
+export interface SiteTestStats {
+  attempts: number
+  successes: number
+  /** 仅计算成功的请求，单位为毫秒。 */
+  averageMs?: number
+}
 
 export interface Site {
   key: string
   name: string
   type: SiteType
+  protocol: SiteProtocol
+  /** 用户把无法在本机运行的插件站关联到已有的 T4 服务。 */
+  linkedT4?: boolean
+  playUrl?: string
   /** 归一化后的请求模板，含 {ac} {wd} {pg} {t} {ids} 占位符 */
   api: string
   ext?: string
@@ -29,6 +43,7 @@ export interface Site {
   enabled: boolean
   /** 最近一次连通性测试延迟(ms)，-1 表示失败，undefined 表示未测 */
   health?: number
+  testStats?: SiteTestStats
   /** 不支持的原因，有值则桌面端会跳过该站点 */
   unsupported?: string
   /** 手写配置的网页解析规则 */
@@ -79,6 +94,8 @@ export interface ParseAttempt {
   ok: boolean
   ms: number
   url?: string
+  header?: Record<string, string>
+  format?: string
   error?: string
 }
 
@@ -90,6 +107,8 @@ export interface ParseResult {
   direct: boolean
   /** 命中的解析接口名 */
   parseName?: string
+  header?: Record<string, string>
+  format?: string
   ms: number
   attempts: ParseAttempt[]
   error?: string
@@ -110,6 +129,8 @@ export interface LiveSource {
   type: number | string
   url: string
   epg?: string
+  header?: Record<string, string>
+  channels?: Array<{ name: string; group: string; urls: string[]; logo?: string; header?: Record<string, string> }>
 }
 
 export interface HeaderRule {
@@ -154,6 +175,11 @@ export interface ConfigSource {
   url: string
   kind: 'url' | 'file'
   enabled: boolean
+  /** 只允许用户在本地开启，订阅本身无权更改。 */
+  allowJs?: boolean
+  t4Endpoints?: Record<string, string>
+  jsCount?: number
+  supportedCount?: number
   /** 0 表示从未成功同步 */
   lastSync: number
   /** 最近一次同步失败原因 */
@@ -357,6 +383,10 @@ export interface AppSettings {
   sidebarCollapsed: boolean
   /** 搜索结果里隐藏「解说 / 速看 / 混剪」这类二创内容 */
   filterCommentary: boolean
+  /** 影视源列表按最近耗时、平均耗时或原始顺序显示 */
+  siteSort: SiteSortMode
+  /** 手动测速后停用本次测试失败的影视源 */
+  autoDisableSites: boolean
   externalPlayer: ExternalPlayerConfig
   window: { width: number; height: number }
   /** AI 剧情总结（DeepSeek） */
@@ -422,6 +452,7 @@ export interface TestResult {
   ms: number
   message: string
   sample?: string
+  testStats?: SiteTestStats
 }
 
 /* ---------- M2：聚合搜索 / 详情 / 播放 ---------- */

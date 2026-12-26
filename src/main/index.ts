@@ -7,7 +7,7 @@ import { getVodDetail } from './services/detail'
 import { summarizeEpisode, summarizeEpisodeVisual } from './services/ai'
 import { browseCategory, clearCategoryCache, listCategories } from './services/category'
 import { clearHomeCache, listHomeSections } from './services/home'
-import { clearLiveCache, loadLive } from './services/live'
+import { clearLiveCache, liveHeadersFor, loadLive } from './services/live'
 import { clearHealth, getHealth, probeLines } from './services/liveHealth'
 import { headersFor, resolveRoomUrl } from './services/streamResolve'
 import {
@@ -44,6 +44,7 @@ import {
   updateSource
 } from './services/sources'
 import { flushStore } from './services/store'
+import { registerPlayback, playbackHeadersFor } from './services/playbackHeaders'
 
 // ── 数据目录：跟着程序走，不写 C 盘用户目录 ────────────────────────────────
 // 开发时是项目根下的 data/；打包后是 exe 同级的 data/（免安装便携形态）。
@@ -195,21 +196,27 @@ function registerIpc(): void {
     if (!mainWindow) return null
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择配置文件',
-      filters: [{ name: 'JSON 配置', extensions: ['json'] }],
+      filters: [{ name: 'TVBox 配置或直播列表', extensions: ['json', 'json5', 'txt', 'm3u', 'm3u8', 'conf'] }, { name: '全部文件', extensions: ['*'] }],
       properties: ['openFile']
     })
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
   ipcMain.handle(IPC.sourcesPresets, () => listPresets())
-  ipcMain.handle(IPC.sourcesAddPreset, (_e, id: string) => addPreset(id))
+  ipcMain.handle(IPC.sourcesAddPreset, async (_e, id: string) => {
+    const source = await addPreset(id)
+    clearCategoryCache()
+    return source
+  })
 
   ipcMain.handle(IPC.sitesList, () => getSites())
-  ipcMain.handle(IPC.sitesSetEnabled, (_e, key: string, enabled: boolean) =>
-    setSiteEnabled(key, enabled)
-  )
-  ipcMain.handle(IPC.sitesSetAllEnabled, (_e, keys: string[], enabled: boolean) =>
-    setSitesEnabled(keys, enabled)
-  )
+  ipcMain.handle(IPC.sitesSetEnabled, async (_e, key: string, enabled: boolean) => {
+    await setSiteEnabled(key, enabled)
+    clearCategoryCache()
+  })
+  ipcMain.handle(IPC.sitesSetAllEnabled, async (_e, keys: string[], enabled: boolean) => {
+    await setSitesEnabled(keys, enabled)
+    clearCategoryCache()
+  })
   ipcMain.handle(IPC.sitesTest, (_e, key: string) => testSite(key))
 
   ipcMain.handle(
@@ -231,9 +238,15 @@ function registerIpc(): void {
     getVodDetail(siteKey, vodId)
   )
 
-  ipcMain.handle(IPC.categoryList, () => listCategories())
-  ipcMain.handle(IPC.categoryBrowse, (_e, bucket: string, sub: string, page: number) =>
-    browseCategory(bucket, sub, page)
+  function categoryProgress(event: Electron.IpcMainInvokeEvent, id?: string) {
+    if (!id) return undefined
+    return (partial: unknown): void => {
+      if (!event.sender.isDestroyed()) event.sender.send(IPC.categoryProgress, id, partial)
+    }
+  }
+  ipcMain.handle(IPC.categoryList, (event, id?: string) => listCategories(categoryProgress(event, id)))
+  ipcMain.handle(IPC.categoryBrowse, (event, bucket: string, sub: string, page: number, id?: string) =>
+    browseCategory(bucket, sub, page, categoryProgress(event, id))
   )
 
   ipcMain.handle(IPC.liveLoad, (_e, force?: boolean) => loadLive(Boolean(force)))
@@ -260,9 +273,17 @@ function registerIpc(): void {
   ipcMain.handle(IPC.playerOpen, (_e, url: string, title: string) => openInPlayer(url, title))
 
   ipcMain.handle(IPC.parseList, () => listParses())
+  let playbackGeneration = 0
   ipcMain.handle(
     IPC.parseResolve,
-    (_e, url: string, options: ResolveOptions) => resolvePlayUrl(url, options)
+    async (event, url: string, options: ResolveOptions) => {
+      const generation = options?.siteKey ? ++playbackGeneration : 0
+      const result = await resolvePlayUrl(url, options)
+      if (generation && generation === playbackGeneration && !event.sender.isDestroyed()) {
+        registerPlayback(event.sender.id, result)
+      }
+      return result
+    }
   )
   ipcMain.handle(IPC.parseTest, (_e, url: string, target?: string) => testParse(url, target))
   ipcMain.handle(
@@ -294,6 +315,10 @@ void app.whenReady().then(async () => {
     { urls: ['*://*/*'] },
     (details, callback) => {
       const extra = headersFor(details.url)
+      if (details.resourceType === 'media' || details.resourceType === 'xhr') {
+        Object.assign(details.requestHeaders,
+          playbackHeadersFor(details.webContentsId, details.url), liveHeadersFor(details.url))
+      }
       if (extra) Object.assign(details.requestHeaders, extra)
       callback({ requestHeaders: details.requestHeaders })
     }

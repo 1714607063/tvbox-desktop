@@ -1,26 +1,58 @@
 import { useMemo, useState } from 'react'
-import type { Site, SiteType } from '@shared/types'
+import type { Site, SiteSortMode, SiteType, TestResult } from '@shared/types'
 import { SITE_TYPE_LABEL, SITE_TYPE_TAG } from '@shared/siteLabels'
 import { Switch } from '@/components/Switch'
 import { EmptyState } from '@/components/EmptyState'
 import { Icon } from '@/components/icons'
 import { useApp } from '@/store/useApp'
 
-const TYPE_ORDER: SiteType[] = [3, 4, 1, 0, 2]
+const TYPE_ORDER: SiteType[] = [3, 4, 5, 6, 7, 8, 1, 0, 2]
+
+// 按原始耗时排序，展示时才舍入。没有可比较成绩时，未测排在失败之前。
+function speedRank(site: Site, mode: SiteSortMode): number {
+  const ms = mode === 'average' ? site.testStats?.averageMs ?? site.health : site.health
+  if (ms === undefined) return Number.MAX_SAFE_INTEGER - 1
+  return ms < 0 ? Number.MAX_SAFE_INTEGER : ms
+}
+
+function SiteHealth({ site, result }: { site: Site; result?: TestResult }): JSX.Element {
+  const last = result ? (result.ok ? result.ms : -1) : site.health
+  if (last === undefined) return <span className="health">未测试</span>
+  const stats = result?.testStats ?? site.testStats
+  const avg = stats?.averageMs ?? (last >= 0 ? last : undefined)
+  const recent = last >= 0 ? `最近 ${last}ms` : '最近失败'
+  const average = avg === undefined ? '平均 —' : `平均 ${Math.round(avg * 10) / 10}ms`
+  const message = result?.message ?? ''
+  const counts = stats ? `共测试 ${stats.attempts} 次，平均耗时仅统计成功的 ${stats.successes} 次` : ''
+  return (
+    <span className="health" title={[counts, message].filter(Boolean).join('\n')}>
+      <span className={`dot ${last >= 0 ? 'ok' : 'bad'}`} />
+      {recent} · {average}
+      {message && <span className="truncate">· {message}</span>}
+    </span>
+  )
+}
 
 export function Sites(): JSX.Element {
   const sites = useApp((s) => s.sites)
   const setSiteEnabled = useApp((s) => s.setSiteEnabled)
   const setSitesEnabled = useApp((s) => s.setSitesEnabled)
   const refreshSites = useApp((s) => s.refreshSites)
+  const refreshAll = useApp((s) => s.refreshAll)
+  const sources = useApp((s) => s.sources)
+  const siteSort = useApp((s) => s.settings?.siteSort ?? 'speed')
+  const autoDisable = useApp((s) => s.settings?.autoDisableSites ?? true)
+  const updateSettings = useApp((s) => s.updateSettings)
+  const testing = useApp((s) => s.siteTesting)
+  const health = useApp((s) => s.siteTestResults)
+  const testSites = useApp((s) => s.testSites)
+  const [binding, setBinding] = useState<{ key: string; url: string } | null>(null)
   const notify = useApp((s) => s.notify)
 
   const [kw, setKw] = useState('')
   const [typeFilter, setTypeFilter] = useState<'all' | SiteType>('all')
   const [sourceFilter, setSourceFilter] = useState<string>('all')
   const [onlyEnabled, setOnlyEnabled] = useState(false)
-  const [testing, setTesting] = useState<Record<string, boolean>>({})
-  const [health, setHealth] = useState<Record<string, { ok: boolean; text: string }>>({})
 
   const sourceNames = useMemo(
     () => Array.from(new Set(sites.map((s) => s.sourceName))).sort(),
@@ -35,7 +67,7 @@ export function Sites(): JSX.Element {
 
   const filtered = useMemo(() => {
     const k = kw.trim().toLowerCase()
-    return sites.filter((s) => {
+    const list = sites.filter((s) => {
       if (typeFilter !== 'all' && s.type !== typeFilter) return false
       if (sourceFilter !== 'all' && s.sourceName !== sourceFilter) return false
       if (onlyEnabled && !s.enabled) return false
@@ -46,32 +78,26 @@ export function Sites(): JSX.Element {
         s.api.toLowerCase().includes(k)
       )
     })
-  }, [sites, kw, typeFilter, sourceFilter, onlyEnabled])
+    if (siteSort !== 'default') list.sort((a, b) => speedRank(a, siteSort) - speedRank(b, siteSort))
+    return list
+  }, [sites, kw, typeFilter, sourceFilter, onlyEnabled, siteSort])
 
-  async function test(site: Site): Promise<void> {
-    setTesting((t) => ({ ...t, [site.key]: true }))
+  async function linkT4(site: Site, value: string): Promise<void> {
+    const source = sources.find((s) => s.id === site.sourceId)
+    if (!source) return
+    const t4Endpoints = { ...source.t4Endpoints, [site.key]: value.trim() }
+    if (!value.trim()) delete t4Endpoints[site.key]
     try {
-      const result = await window.api.sites.test(site.key)
-      setHealth((h) => ({
-        ...h,
-        [site.key]: { ok: result.ok, text: result.ok ? `${result.ms}ms · ${result.message}` : result.message }
-      }))
-      if (!result.ok) notify(`${site.name}：${result.message}`, 'warn')
-    } finally {
-      setTesting((t) => {
-        const next = { ...t }
-        delete next[site.key]
-        return next
-      })
+      await window.api.sources.update(source.id, { t4Endpoints })
+      setBinding(null)
+      await refreshAll()
+      notify(value.trim() ? '已关联 T4 接口，可点击测试检查连接' : '已恢复原站点配置', 'success')
+    } catch (err) {
+      notify((err as Error).message, 'danger')
     }
   }
 
-  async function testAllVisible(): Promise<void> {
-    const targets = filtered.filter((s) => !s.unsupported && s.enabled)
-    for (const site of targets) await test(site)
-    notify(`已测试 ${targets.length} 个站点`, 'success')
-  }
-
+  const targets = filtered.filter((s) => !s.unsupported && s.enabled)
   const enabledKeys = filtered.filter((s) => s.enabled).map((s) => s.key)
 
   if (!sites.length) {
@@ -98,22 +124,32 @@ export function Sites(): JSX.Element {
         <div>
           <div className="page-title">影视源</div>
           <div className="page-sub">
-            共 {sites.length} 个站点 · 启用 {sites.filter((s) => s.enabled).length} 个 ·
+            共 {sites.length} 个站点 · 已启用且兼容 {sites.filter((s) => s.enabled && !s.unsupported).length} 个 ·
             当前列表 {filtered.length} 个
           </div>
         </div>
         <div className="page-actions">
-          <button type="button" className="btn btn-sm" onClick={() => void refreshSites()}>
+          <button type="button" className="btn btn-sm" disabled={!!testing} onClick={() => void refreshSites()}>
             <Icon name="refresh" size={14} /> 刷新列表
           </button>
-          <button type="button" className="btn btn-sm" onClick={() => void testAllVisible()}>
-            <Icon name="check" size={14} /> 测试当前列表
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!!testing || !targets.length}
+            title="测试当前列表中已启用且兼容的站点"
+            onClick={() => void testSites(targets)}
+          >
+            {testing ? (
+              <><span className="spin" /> 测试中 {testing.total - testing.pending.size}/{testing.total}</>
+            ) : (
+              <><Icon name="check" size={14} /> 测试当前列表</>
+            )}
           </button>
           <button
             type="button"
             className="btn btn-sm"
             onClick={() => void setSitesEnabled(enabledKeys, false)}
-            disabled={!enabledKeys.length}
+            disabled={!!testing || !enabledKeys.length}
           >
             全部禁用
           </button>
@@ -166,24 +202,64 @@ export function Sites(): JSX.Element {
           </select>
         ) : null}
 
-        <button
-          type="button"
-          className={`chip${onlyEnabled ? ' active' : ''}`}
-          onClick={() => setOnlyEnabled((v) => !v)}
-        >
-          只看已启用
-        </button>
+        <div className="chips">
+          <label className={`chip site-sort${siteSort !== 'default' ? ' active' : ''}`}>
+            <Icon name="clock" size={13} />
+            <select
+              aria-label="影视源排序方式"
+              value={siteSort}
+              onChange={(e) => void updateSettings({ siteSort: e.target.value as SiteSortMode })}
+            >
+              <option value="speed">按速度排序</option>
+              <option value="average">按平均速度排序</option>
+              <option value="default">原始顺序</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className={`chip${autoDisable ? ' active' : ''}`}
+            aria-pressed={autoDisable}
+            disabled={!!testing}
+            title="单独或批量测试后，自动停用本次测试失败的站点，可手动重新启用"
+            onClick={() => void updateSettings({ autoDisableSites: !autoDisable })}
+          >
+            {autoDisable ? <Icon name="check" size={13} /> : null} 自动关闭不可用源
+          </button>
+          <button
+            type="button"
+            className={`chip${onlyEnabled ? ' active' : ''}`}
+            onClick={() => setOnlyEnabled((v) => !v)}
+          >
+            只看已启用
+          </button>
+        </div>
       </div>
 
       <div className="panel">
         <div className="list">
           {filtered.map((site) => {
-            const h = health[site.key]
+            if (binding?.key === site.key) return (
+              <form key={site.key} className="list-row" onSubmit={(event) => {
+                event.preventDefault()
+                if (binding.url.trim()) void linkT4(site, binding.url)
+              }}>
+                <div className="field grow">
+                  <label htmlFor="t4-address">为「{site.name}」关联已有的 T4 服务</label>
+                  <input id="t4-address" className="input" type="url" required value={binding.url}
+                    placeholder="https://example.org/t4?site=demo" autoFocus
+                    onChange={(e) => setBinding({ key: site.key, url: e.target.value })} />
+                  <div className="field-hint">请填写能独立提供本站内容的完整接口地址。插件文件和参数不会上传。</div>
+                </div>
+                <button type="submit" className="btn btn-sm btn-primary">保存</button>
+                {site.linkedT4 ? <button type="button" className="btn btn-sm" onClick={() => void linkT4(site, '')}>解除关联</button> : null}
+                <button type="button" className="btn btn-sm" onClick={() => setBinding(null)}>取消</button>
+              </form>
+            )
             return (
               <div className="list-row" key={site.key}>
                 <Switch
                   checked={site.enabled}
-                  disabled={Boolean(site.unsupported)}
+                  disabled={!!testing || Boolean(site.unsupported)}
                   onChange={(v) => void setSiteEnabled(site.key, v)}
                   title={site.unsupported ?? '启用 / 停用该站点'}
                 />
@@ -208,28 +284,22 @@ export function Sites(): JSX.Element {
                   </div>
                 </div>
 
-                {h ? (
-                  <span className="health" title={h.text}>
-                    <span className={`dot ${h.ok ? 'ok' : 'bad'}`} />
-                    {h.text.length > 26 ? `${h.text.slice(0, 26)}…` : h.text}
-                  </span>
-                ) : typeof site.health === 'number' ? (
-                  <span className="health">
-                    <span className={`dot ${site.health >= 0 ? 'ok' : 'bad'}`} />
-                    {site.health >= 0 ? `${site.health}ms` : '失败'}
-                  </span>
-                ) : (
-                  <span className="health">未测试</span>
-                )}
+                <SiteHealth site={site} result={health.get(site.key)} />
 
                 <div className="list-row-actions">
+                  {site.protocol === 'spider' || site.linkedT4 ? (
+                    <button type="button" className="btn btn-sm"
+                      onClick={() => setBinding({ key: site.key, url: site.linkedT4 ? site.api : '' })}>
+                      {site.linkedT4 ? '管理 T4' : '关联 T4'}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={Boolean(testing[site.key]) || Boolean(site.unsupported)}
-                    onClick={() => void test(site)}
+                    disabled={!!testing || Boolean(site.unsupported)}
+                    onClick={() => void testSites([site])}
                   >
-                    {testing[site.key] ? <span className="spin" /> : null} 测试
+                    {testing?.pending.has(site.key) ? <span className="spin" /> : null} 测试
                   </button>
                 </div>
               </div>

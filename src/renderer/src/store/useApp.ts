@@ -13,6 +13,7 @@ import type {
   Site,
   SiteSearchResult,
   SourcePresetInfo,
+  TestResult,
   Vod,
   VodDetail
 } from '@shared/types'
@@ -111,13 +112,7 @@ const emptyBrowse = (): BrowseSession => ({
   results: []
 })
 
-/**
- * 站点集合一变（同步订阅 / 启停站点），分类目录和当前浏览结果就作废。
- * 主进程那份 classCache 是按站点 key 存的，换源后 key 不同会自然失效；
- * 但渲染进程这份 categories 是个数组，不清掉的话 Search.tsx 里
- * `if (categories.length || categoriesLoading) return` 那道守卫
- * 会让目录一直停在上一套分类上 —— 表现就是「子分类只剩几个」。
- */
+/** 同步订阅或启停站点时，目录和各标签的浏览结果同时作废。 */
 const staleCatalog = () => {
   browseCache.clear()
   return {
@@ -146,16 +141,67 @@ function selectBrowse(session: BrowseSession): BrowseSession {
   return session
 }
 
-// 每份列表只预取它自己的下一页。列表被刷新或淘汰时，预取结果也随之释放。
-const browsePrefetch = new WeakMap<BrowseSession, Promise<CategoryPage>>()
+// 每个请求的中间结果和最终页共用一份会话，离开标签后仍写入其缓存。
+// 清空、换源、刷新或淘汰该会话后，后续回包全部忽略。
+function beginBrowse(
+  initial: BrowseSession, get: () => AppState, set: (state: Pick<AppState, 'browse'>) => void
+) {
+  const key = browseKey(initial.bucket, initial.sub)
+  let pending = initial
+  set({ browse: selectBrowse(initial) })
+  return (next: BrowseSession): boolean => {
+    if (browseCache.get(key) !== pending) return false
+    const visible = get().browse === pending
+    pending = next
+    browseCache.set(key, next)
+    if (visible) set({ browse: next })
+    return visible
+  }
+}
+
+// 未翻页时只保留最近一批预取结果。滚动到底时可直接接上仍在进行的请求。
+interface BrowseRequest {
+  promise: Promise<CategoryPage>
+  partial?: CategoryPage
+  onProgress?: (partial: CategoryPage) => void
+}
+const browsePrefetch = new WeakMap<BrowseSession, BrowseRequest>()
+
+function requestNextPage(session: BrowseSession): BrowseRequest {
+  const request: BrowseRequest = {
+    promise: window.api.category.browse(session.bucket, session.sub, session.page + 1, (part) => {
+      request.partial = part
+      request.onProgress?.(part)
+    })
+  }
+  return request
+}
 
 function startBrowsePrefetch(session: BrowseSession): void {
-  const { bucket, sub, page, pageCount, running, loadingMore, error } = session
+  const { page, pageCount, running, loadingMore, error } = session
   if (running || loadingMore || error || page >= pageCount || browsePrefetch.has(session)) return
-  const promise = window.api.category.browse(bucket, sub, page + 1)
-  browsePrefetch.set(session, promise)
-  // 预取失败不弹提示，真正翻页时可以重新请求。
-  promise.catch(() => browsePrefetch.delete(session))
+  const request = requestNextPage(session)
+  browsePrefetch.set(session, request)
+  request.promise.then(
+    () => { request.partial = undefined },
+    () => browsePrefetch.delete(session)
+  )
+}
+
+function cardOrder(cards: MergedVod[]): Map<string, number> {
+  return new Map(cards.map((v, i) => [normalizeName(v.vod_name), i]))
+}
+
+// 部分结果是当前页的完整快照。每次以翻页前的列表为基准，避免累计重复。
+function appendResults(current: SiteSearchResult[], incoming: SiteSearchResult[]): SiteSearchResult[] {
+  const byKey = new Map(current.map((r) => [r.siteKey, r]))
+  for (const r of incoming) {
+    const prev = byKey.get(r.siteKey)
+    const seen = new Set(prev?.list.map((v) => v.vod_id))
+    const fresh = r.list.filter((v) => !seen.has(v.vod_id))
+    byKey.set(r.siteKey, { ...r, list: prev ? [...prev.list, ...fresh] : fresh })
+  }
+  return [...byKey.values()]
 }
 
 export function detailKey(siteKey: string, vodId: string): string {
@@ -353,6 +399,8 @@ interface AppState {
   settings: AppSettings | null
   sources: ConfigSource[]
   sites: Site[]
+  siteTesting: { total: number; pending: Set<string> } | null
+  siteTestResults: Map<string, TestResult>
   /** 正在同步中的配置源 id */
   syncing: Record<string, boolean>
   toasts: Toast[]
@@ -392,6 +440,7 @@ interface AppState {
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>
   setSiteEnabled: (key: string, enabled: boolean) => Promise<void>
   setSitesEnabled: (keys: string[], enabled: boolean) => Promise<void>
+  testSites: (targets: Site[]) => Promise<void>
   runSearch: (wd: string, sites?: string[]) => Promise<void>
   clearSearch: () => void
   loadDetail: (siteKey: string, vodId: string) => Promise<VodDetail>
@@ -422,6 +471,8 @@ export const useApp = create<AppState>((set, get) => ({
   settings: null,
   sources: [],
   sites: [],
+  siteTesting: null,
+  siteTestResults: new Map(),
   syncing: {},
   toasts: [],
   presets: [],
@@ -470,7 +521,7 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async refreshSites() {
-    set({ sites: await window.api.sites.list(), ...staleCatalog() })
+    set({ sites: await window.api.sites.list(), siteTestResults: new Map(), ...staleCatalog() })
   },
 
   async refreshAll() {
@@ -554,6 +605,67 @@ export const useApp = create<AppState>((set, get) => ({
     }))
   },
 
+  async testSites(targets) {
+    const { sites, settings, siteTesting, notify } = get()
+    if (siteTesting || !targets.length) return
+    // 固定点击时的测试范围。切换页面不打断测速，换源则丢弃旧的结果。
+    const pending = new Set(targets.map((s) => s.key))
+    const total = pending.size
+    const results = new Map<string, TestResult>()
+    const failed: string[] = []
+    let cursor = 0
+    let errors = 0
+    set({ siteTesting: { total, pending: new Set(pending) } })
+    const worker = async (): Promise<void> => {
+      while (get().sites === sites && cursor < targets.length) {
+        const site = targets[cursor++]
+        try {
+          const result = await window.api.sites.test(site.key)
+          if (get().sites !== sites) return
+          results.set(site.key, result)
+          if (site.enabled && !site.unsupported && result.ok === false) failed.push(site.key)
+        } catch {
+          // IPC 失败或配置已变，不能据此判断站点不可用。
+          errors++
+        }
+        if (get().sites !== sites) return
+        pending.delete(site.key)
+        const result = results.get(site.key)
+        set((s) => ({
+          siteTesting: { total, pending: new Set(pending) },
+          siteTestResults: result ? new Map(s.siteTestResults).set(site.key, result) : s.siteTestResults
+        }))
+      }
+    }
+    try {
+      const concurrency = Math.max(1, Math.min(total, 32, settings?.concurrency ?? 8))
+      await Promise.all(Array.from({ length: concurrency }, worker))
+      if (get().sites !== sites) return
+
+      // 测试期间不移动条目，结束后统一更新耗时，并批量停用本次失败的源。
+      set({
+        sites: sites.map((site) => {
+          const r = results.get(site.key)
+          return r ? { ...site, health: r.ok ? r.ms : -1, testStats: r.testStats } : site
+        })
+      })
+      const offline = navigator.onLine === false
+      const disable = (settings?.autoDisableSites ?? true) && !offline && failed.length > 0
+      if (disable) await get().setSitesEnabled(failed, false)
+      const ok = [...results.values()].filter((r) => r.ok).length
+      const summary = [`已测试 ${results.size} 个站点`, `可用 ${ok} 个`]
+      if (results.size > ok) summary.push(`不可用 ${results.size - ok} 个`)
+      if (disable) summary.push(`已自动关闭 ${failed.length} 个`)
+      else if (offline && failed.length) summary.push('本机离线，未自动关闭')
+      if (errors) summary.push(`${errors} 个测试未完成`)
+      notify(summary.join('，'), errors || results.size > ok ? 'warn' : 'success')
+    } catch (err) {
+      notify(`更新站点状态失败：${(err as Error).message}`, 'danger')
+    } finally {
+      set({ siteTesting: null })
+    }
+  },
+
   async runSearch(wd, sites) {
     const keyword = (wd ?? '').trim()
     if (!keyword) return
@@ -619,10 +731,15 @@ export const useApp = create<AppState>((set, get) => ({
   async loadCategories() {
     if (get().categoriesLoading) return
     // 换源会由 staleCatalog 替换目录数组，旧目录即便晚到也不能覆盖新目录。
-    const catalog = get().categories
+    let catalog = get().categories
+    const showPartial = (categories: CategoryBucket[]): void => {
+      if (catalog !== get().categories || !categories.length) return
+      catalog = categories
+      set({ categories })
+    }
     set({ categoriesLoading: true })
     try {
-      const categories = await window.api.category.list()
+      const categories = await window.api.category.list(showPartial)
       if (catalog !== get().categories) return
       set({ categories, categoriesLoading: false })
     } catch (err) {
@@ -633,7 +750,7 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async browseCategory(bucket, sub, refresh = false) {
-    // 点大类回到上次选的子分类。首次进入默认选第一项，显式传空串才是「全部」。
+    // 多子分类的大类首次只查第一项，切回时恢复上次选择（包括手动选择的「全部」）。
     if (sub === undefined) {
       const last = [...browseCache.values()].findLast((b) => b.bucket === bucket)
       const subs = get().categories.find((c) => c.name === bucket)?.subs
@@ -650,31 +767,32 @@ export const useApp = create<AppState>((set, get) => ({
       return
     }
 
-    // 刷新时先保留旧列表，成功后再整页替换。正在追加的旧页不能混进新列表。
+    // 刷新时保留旧列表直到有新影片。正在追加的旧页不能混进新列表。
     const previous = hasResults ? cached : undefined
     const pending = { ...(previous ?? emptyBrowse()), bucket, sub, running: true, loadingMore: false }
-    set({ browse: selectBrowse(pending) })
+    const publish = beginBrowse(pending, get, set)
+    let previousOrder: Map<string, number> | undefined
+    const showPartial = ({ results }: CategoryPage): void => {
+      if (!results.some((r) => r.ok)) return
+      if (publish({ ...pending, results, previousOrder })) {
+        previousOrder = cardOrder(mergeResults(results, {
+          filterCommentary: get().settings?.filterCommentary, previousOrder
+        }).merged)
+      }
+    }
     try {
-      const page = await window.api.category.browse(bucket, sub, 1)
-      if (browseCache.get(key) !== pending) return
+      const page = await window.api.category.browse(bucket, sub, 1, showPartial)
       if (previous && !page.results.some((r) => r.ok)) {
         throw new Error(page.results[0]?.message || '站点没有返回内容')
       }
-      const browse = { ...emptyBrowse(), ...page, bucket, sub }
-      browseCache.set(key, browse)
-      if (get().browse !== pending) return
-      set({ browse })
-      startBrowsePrefetch(browse)
+      const browse = { ...emptyBrowse(), ...page, bucket, sub, previousOrder }
+      if (publish(browse)) startBrowsePrefetch(browse)
     } catch (err) {
-      if (browseCache.get(key) !== pending) return
       const message = (err as Error).message
       const browse = previous?.loadingMore
         ? { ...previous, loadingMore: false }
         : previous ?? { ...pending, running: false, error: message }
-      browseCache.set(key, browse)
-      if (get().browse !== pending) return
-      set({ browse })
-      get().notify(`${previous ? '刷新' : '加载'}「${bucket}」失败：${message}`, 'danger')
+      if (publish(browse)) get().notify(`${previous ? '刷新' : '加载'}「${bucket}」失败：${message}`, 'danger')
     }
   },
 
@@ -682,44 +800,35 @@ export const useApp = create<AppState>((set, get) => ({
     const current = get().browse
     if (!current.bucket || current.running || current.loadingMore) return
     if (current.page >= current.pageCount) return
-    const key = browseKey(current.bucket, current.sub)
     const pending = { ...current, loadingMore: true, error: undefined }
-    browseCache.set(key, pending)
-    set({ browse: pending })
+    const publish = beginBrowse(pending, get, set)
+    let previousOrder = cardOrder(shown)
+    const request = browsePrefetch.get(current) ?? requestNextPage(current)
     try {
-      const page = await (browsePrefetch.get(current) ??
-        window.api.category.browse(current.bucket, current.sub, current.page + 1))
-      if (browseCache.get(key) !== pending) return
-      // 同站重复返回的影片只保留一次，新条目追加在已展示的卡片后面。
-      const seen = new Set(
-        current.results.flatMap((r) => r.list.map((v) => `${r.siteKey}::${v.vod_id}`))
-      )
-      const byKey = new Map(current.results.map((r) => [r.siteKey, r]))
-      for (const r of page.results) {
-        const fresh = r.list.filter((v) => !seen.has(`${r.siteKey}::${v.vod_id}`))
-        const prev = byKey.get(r.siteKey)
-        byKey.set(r.siteKey, { ...r, list: prev ? [...prev.list, ...fresh] : fresh })
+      request.onProgress = (part) => {
+        const results = appendResults(current.results, part.results)
+        if (publish({ ...pending, results, previousOrder })) {
+          previousOrder = cardOrder(mergeResults(results, {
+            filterCommentary: get().settings?.filterCommentary, previousOrder
+          }).merged)
+        }
       }
+      if (request.partial) request.onProgress(request.partial)
+      const page = await request.promise
       const browse = {
         ...current,
         error: undefined,
         page: page.page,
         pageCount: Math.max(current.pageCount, page.pageCount),
-        previousOrder: new Map(shown.map((v, i) => [normalizeName(v.vod_name), i])),
-        results: [...byKey.values()]
+        previousOrder,
+        results: appendResults(current.results, page.results)
       }
-      browseCache.set(key, browse)
-      if (get().browse !== pending) return
-      set({ browse })
-      startBrowsePrefetch(browse)
+      if (publish(browse)) startBrowsePrefetch(browse)
     } catch (err) {
-      if (browseCache.get(key) !== pending) return
       const message = (err as Error).message
-      const browse = { ...current, error: message }
-      browseCache.set(key, browse)
-      if (get().browse !== pending) return
-      set({ browse })
-      get().notify(`加载下一页失败：${message}`, 'danger')
+      if (publish({ ...current, error: message })) get().notify(`加载下一页失败：${message}`, 'danger')
+    } finally {
+      request.onProgress = undefined
     }
   },
 

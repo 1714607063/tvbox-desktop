@@ -38,11 +38,14 @@ export function Player(): JSX.Element {
   const [resolving, setResolving] = useState(false)
   /** 这一次是靠哪条路换出的地址，或者为什么没换出来 */
   const [resolveNote, setResolveNote] = useState('')
+  const [playback, setPlayback] = useState<{ key: string; url: string }>()
 
   const detail = details[detailKey(siteKey, vodId)]
   const site = sites.find((s) => s.key === siteKey)
   const line = detail?.lines[lineIndex]
   const episode = line?.episodes[epIndex]
+  const playbackKey = JSON.stringify([siteKey, vodId, lineIndex, epIndex, episode?.url])
+  const mediaUrl = playback?.key === playbackKey ? playback.url : episode?.url ?? ''
 
   const referer = useMemo(() => {
     const api = site?.api ?? ''
@@ -113,8 +116,9 @@ export function Player(): JSX.Element {
       })
     }
 
-    const mount = (url: string): void => {
-      art = createArt(el, { url, referer, accent: settings?.accent })
+    const mount = (url: string, format?: string): void => {
+      setPlayback({ key: playbackKey, url })
+      art = createArt(el, { url, format, referer, accent: settings?.accent })
       artRef.current = art
       art.on('video:error', () => {
         setError('视频加载失败，可能是地址已失效、需要 Referer，或者需要解析接口。')
@@ -126,24 +130,20 @@ export function Player(): JSX.Element {
     }
 
     const boot = async (): Promise<void> => {
-      if (isDirectMedia(raw)) {
-        mount(raw)
-        return
-      }
-      setResolving(true)
+      setResolving(!isDirectMedia(raw) || site?.protocol === 'js' || site?.protocol === 't4')
       try {
-        const r = await window.api.parse.resolve(raw)
+        const r = await window.api.parse.resolve(raw, { siteKey, flag: line?.name })
         if (!alive) return
         if (r.ok) {
           setResolveNote(
             r.direct
-              ? '这个地址本来就是直链'
+              ? ''
               : `「${r.parseName ?? '解析接口'}」换出了播放地址 · ${r.ms}ms`
           )
-          mount(r.url)
+          mount(r.url, r.format)
         } else {
           setResolveNote(r.error ?? '没能换出播放地址')
-          setError(`这条线路给的不是直链，也没能解析出播放地址：${r.error ?? ''}`)
+          setError(r.error || '未获取到播放地址')
         }
       } catch (err) {
         if (alive) setError((err as Error).message)
@@ -158,34 +158,33 @@ export function Player(): JSX.Element {
       artRef.current = null
       art?.destroy(false)
     }
-    // 依赖只留 url / referer / accent：把 detail 的字段放进依赖会让详情加载完成后
-    // 重建播放器实例，正在播的流会被打断。
+    // 两个站点可能给出相同的剧集编号，仍需按站点和线路重新解析。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [episode?.url, referer, settings?.accent])
+  }, [playbackKey, line?.name, referer, settings?.accent])
 
   const openExternal = useCallback(async (): Promise<void> => {
     if (!episode) return
     try {
       const result = await window.api.player.open(
-        episode.url,
+        mediaUrl,
         `${detail?.vod_name ?? ''} ${episode.name}`.trim()
       )
       notify(`已交给外部播放器：${result.player.split(/[\\/]/).pop()}`, 'success')
     } catch (err) {
       notify((err as Error).message, 'danger')
     }
-  }, [episode, detail?.vod_name, notify])
+  }, [episode, mediaUrl, detail?.vod_name, notify])
 
   /** 把地址丢给系统默认浏览器 / 下载器 */
   const openInBrowser = useCallback(async (): Promise<void> => {
     if (!episode) return
     try {
-      await window.api.openExternal(episode.url)
+      await window.api.openExternal(mediaUrl)
       notify('已用系统默认浏览器打开这个地址', 'success')
     } catch (err) {
       notify((err as Error).message, 'danger')
     }
-  }, [episode, notify])
+  }, [episode, mediaUrl, notify])
 
   /**
    * 同一部影片的全部片源，用来在播放页直接换源。
@@ -317,7 +316,7 @@ export function Player(): JSX.Element {
             {resolving ? (
               <div className="player-stage-note">
                 <span className="spin" />
-                这条线路给的不是直链，正在换播放地址…
+                正在获取播放地址…
               </div>
             ) : null}
           </div>
@@ -354,7 +353,7 @@ export function Player(): JSX.Element {
               type="button"
               className="btn btn-sm"
               onClick={() => {
-                void navigator.clipboard.writeText(episode.url).then(
+                void navigator.clipboard.writeText(mediaUrl).then(
                   () => setHint('地址已复制到剪贴板'),
                   () => setHint('复制失败，可以手动选中下面的地址')
                 )
@@ -382,10 +381,10 @@ export function Player(): JSX.Element {
           <button
             type="button"
             className="player-url mono"
-            title={`点击用系统默认浏览器打开：\n${episode.url}`}
+            title={`点击用系统默认浏览器打开：\n${mediaUrl}`}
             onClick={() => void openInBrowser()}
           >
-            <span className="player-url-text">{episode.url}</span>
+            <span className="player-url-text">{mediaUrl}</span>
             <span className="player-url-go">
               <Icon name="external" size={12} />
               浏览器打开

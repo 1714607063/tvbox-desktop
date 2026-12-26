@@ -284,6 +284,20 @@
   font-variant-numeric: tabular-nums;
 }
 
+.site-sort select {
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.site-sort option {
+  color: var(--text);
+  background: #fff;
+}
+
 .health {
   display: inline-flex;
   align-items: center;
@@ -292,11 +306,22 @@
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
   min-width: 62px;
+  white-space: nowrap;
+}
+
+.health .truncate {
+  max-width: 16em;
 }
 
 /* ---------- 设置页 ---------- */
+.btn-disable-js {
+  --accent: var(--danger);
+  --accent-hover: #b91c1c;
+}
+
 .settings-grid {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-l);
 }
 

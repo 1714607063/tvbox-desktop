@@ -1,5 +1,7 @@
 import type { ParseAttempt, ParseInfo, ParseItem, ParseResult, ParseStat, ParseTestResult } from '@shared/types'
-import { decodeResponse, parseLooseJson, request } from './http'
+import { decodeResponse, normalizeHeader, parseLooseJson, request } from './http'
+import { getSite } from './sites'
+import { requestPlayer } from './vod'
 import { listSources, getParsed } from './sources'
 import { readStore, writeStore } from './store'
 
@@ -382,12 +384,7 @@ function orderParses(list: ParseInfo[], flag?: string, prefer?: string): ParseIn
 
 function headersOf(item: ParseInfo): Record<string, string> {
   const ext = item.ext as { header?: unknown } | undefined
-  const out: Record<string, string> = {}
-  if (ext?.header && typeof ext.header === 'object') {
-    for (const [k, v] of Object.entries(ext.header as Record<string, unknown>)) {
-      if (typeof v === 'string') out[k] = v
-    }
-  }
+  const out = normalizeHeader(ext?.header)
   // 解析接口基本都校验来源，不带就是 403
   if (!out.Referer) out.Referer = item.url
   return out
@@ -411,7 +408,8 @@ async function walk(
   try {
     for (let hop = 0; hop < MAX_HOPS; hop++) {
       const api = current
-      const res = await request(api, { timeout: PARSE_TIMEOUT, header: headers })
+      if (!/^https?:\/\//i.test(api)) throw new Error('播放页或解析器需要 HTTP(S) 地址')
+      const res = await request(api, { timeout: PARSE_TIMEOUT, header: headers, maxBytes: 4 * 1024 * 1024 })
       const ms = Date.now() - started
 
       // 一：自己 302 到了媒体文件
@@ -421,10 +419,24 @@ async function walk(
       // 二：从响应体里挖
       const text = decodeResponse(res)
       const found = extractUrl(text, { requireMedia: strict })
-      if (found && found !== api) return { name: label, ok: true, ms, url: found }
+      if (found && found !== api && /^https?:\/\//i.test(found)) {
+        const attempt: ParseAttempt = { name: label, ok: true, ms, url: found }
+        if (!strict && text.trimStart().startsWith('{')) {
+          try {
+            const obj = JSON.parse(text)
+            const data = obj.data ?? obj
+            attempt.header = normalizeHeader(data.header ?? data.headers ?? obj.header)
+            if (typeof data.format === 'string') attempt.format = data.format
+          } catch { /* 静态页面或不完整 JSON 仍可提取媒体地址 */ }
+        }
+        return attempt
+      }
       // 三：这是个跳板，跟过去接着找
       const next = extractRedirect(text, res.finalUrl || api)
       if (!next || next === api) break
+      if (new URL(next).origin !== new URL(api).origin) {
+        headers = { Referer: new URL(api).origin + '/' }
+      }
       current = next
     }
     return {
@@ -448,14 +460,14 @@ const DIRECT_LABEL = '直接从播放页里取'
  * （实测素博的 subyun 线路就是），一次 GET 就能拿到，不必麻烦任何第三方解析。
  * 读不出来才去问解析接口 —— 顺序反过来的话，明明能自己解决的地址也要绕一圈外网。
  */
-async function tryDirect(target: string): Promise<ParseAttempt> {
+async function tryDirect(target: string, extra?: Record<string, string>): Promise<ParseAttempt> {
   const headers: Record<string, string> = {}
   try {
     headers.Referer = `${new URL(target).origin}/`
   } catch {
     // 相对地址之类，不补来源
   }
-  return walk(target, headers, DIRECT_LABEL, true)
+  return walk(target, { ...headers, ...extra }, DIRECT_LABEL, true)
 }
 
 async function tryParse(item: ParseInfo, target: string): Promise<ParseAttempt> {
@@ -480,10 +492,91 @@ async function recordStat(url: string, attempt: ParseAttempt): Promise<void> {
 /* ---------- 对外入口 ---------- */
 
 export interface ResolveOptions {
+  siteKey?: string
   /** 线路名（详情里的 line.name），用来挑专门解析这条线路的接口 */
   flag?: string
   /** 用户在界面上手动指定的一条解析（按名字或地址） */
   prefer?: string
+}
+
+/** 播放响应可能是普通地址，或按「清晰度、地址」排列的数组。 */
+function firstUrl(value: unknown): string {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const url = firstUrl(item)
+      if (/^(?:https?:)?\/\//i.test(url)) return url
+    }
+    return ''
+  }
+  if (value && typeof value === 'object') return firstUrl((value as Record<string, unknown>).url)
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+export async function resolvePlayUrl(
+  raw: string,
+  options: ResolveOptions = {}
+): Promise<ParseResult> {
+  if (!options.siteKey) return resolvePage(raw, options)
+  const site = await getSite(options.siteKey)
+  const started = Date.now()
+  const fail = (error: string): ParseResult => ({
+    ok: false, direct: false, url: '', error, ms: Date.now() - started, attempts: []
+  })
+  if (!site || site.unsupported || !site.enabled) return fail(site?.unsupported ?? '站点不存在或已停用')
+  let target = raw.trim()
+  let prefix = site.playUrl ?? ''
+  let prefer = options.prefer
+  let format: string | undefined
+  let flag = options.flag
+  let direct = false
+  let force = false
+  const header: Record<string, string> = {}
+  for (const [k, v] of Object.entries(site.header ?? {})) {
+    if (/^(?:User-Agent|Origin|Referer)$/i.test(k)) header[k] = v
+  }
+  if (site.protocol === 't4' || site.protocol === 'js') {
+    try {
+      const data = await requestPlayer(site, flag ?? '', target)
+      const url = firstUrl(data.url ?? data.play_url)
+      if (!url) throw new Error(String(data.msg || '站点没有返回播放地址'))
+      target = url
+      if (typeof data.playUrl === 'string') prefix = data.playUrl.trim()
+      if (typeof data.format === 'string') format = data.format
+      if (typeof data.flag === 'string') flag = data.flag
+      force = Number(data.parse) === 1 || Number(data.jx) === 1
+      direct = !force && Number(data.parse ?? 0) === 0
+      Object.assign(header, normalizeHeader(data.header ?? data.headers))
+    } catch (err) {
+      // 部分 T4 接口已经在详情中给出媒体直链，不提供单独的 play 方法。
+      if (!isDirectMedia(target)) return fail((err as Error).message)
+    }
+  }
+  if (/^(?:\/\/|\/|\.\.?\/)/.test(target)) target = new URL(target, site.api).href
+  if (/^parse:/i.test(prefix)) {
+    prefer = prefix.slice(6)
+    prefix = ''
+    force = true
+  }
+  if (prefix) {
+    const base = prefix.replace(/^json:/i, '')
+    if (!/^https?:\/\//i.test(base)) return fail('此站点需要不支持的播放插件')
+    const attempt = await walk(buildParseUrl(base, target), { Referer: base }, '站点解析')
+    if (attempt.ok && attempt.url) return {
+      ok: true, url: attempt.url, direct: false, ms: Date.now() - started, attempts: [attempt],
+      parseName: attempt.name, header: { ...header, ...attempt.header }, format: attempt.format ?? format
+    }
+    if (!/^https?:\/\//i.test(target)) return { ...fail(attempt.error ?? '站点解析失败'), attempts: [attempt] }
+  }
+  if (!/^(https?|rtmp|rtsp):\/\//i.test(target)) return fail('此站点未返回可用的媒体或播放页地址')
+  if (!force && (direct || isDirectMedia(target))) {
+    const unchanged = target === raw
+    return {
+      ok: true, url: target, direct: unchanged, ms: Date.now() - started, attempts: [], header, format,
+      parseName: unchanged ? undefined : site.name
+    }
+  }
+  const resolved = await resolvePage(target, { flag, prefer }, header, force)
+  return { ...resolved, ms: Date.now() - started, header: { ...header, ...resolved.header }, format: resolved.format ?? format }
 }
 
 /**
@@ -493,14 +586,16 @@ export interface ResolveOptions {
  * 失败**不抛异常**，而是把每条接口的失败原因一起返回 —— 界面上要能列出来让用户
  * 知道是「全都挂了」还是「某一条超时」。
  */
-export async function resolvePlayUrl(
+async function resolvePage(
   rawUrl: string,
-  options: ResolveOptions = {}
+  options: ResolveOptions = {},
+  header?: Record<string, string>,
+  force = false
 ): Promise<ParseResult> {
   const url = (rawUrl ?? '').trim()
   if (!url) throw new Error('没有播放地址')
 
-  if (isDirectMedia(url)) {
+  if (!force && isDirectMedia(url)) {
     return { ok: true, url, direct: true, ms: 0, attempts: [] }
   }
 
@@ -509,16 +604,18 @@ export async function resolvePlayUrl(
   const attempts: ParseAttempt[] = []
 
   // 第一步：先自己把播放页读一遍。很多分享页地址就明文写在里面。
-  const direct = await tryDirect(url)
-  attempts.push(direct)
-  if (direct.ok && direct.url) {
-    return {
-      ok: true,
-      url: direct.url,
-      direct: false,
-      parseName: direct.name,
-      ms: Date.now() - started,
-      attempts
+  if (!options.prefer && (!force || !isDirectMedia(url))) {
+    const direct = await tryDirect(url, header)
+    attempts.push(direct)
+    if (direct.ok && direct.url) {
+      return {
+        ok: true,
+        url: direct.url,
+        direct: false,
+        parseName: direct.name,
+        ms: Date.now() - started,
+        attempts
+      }
     }
   }
 
@@ -547,6 +644,8 @@ export async function resolvePlayUrl(
       return {
         ok: true,
         url: attempt.url,
+        header: attempt.header,
+        format: attempt.format,
         direct: false,
         parseName: attempt.name,
         ms: Date.now() - started,

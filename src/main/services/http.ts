@@ -18,6 +18,27 @@ export interface RequestOptions {
   encoding?: string
   /** 允许非 2xx 也当成功（部分站点返回 500 但带数据） */
   allowHttpError?: boolean
+  maxBytes?: number
+  redirect?: 'manual' | 'follow' | 'error'
+}
+
+/** 兼容安卓站点和播放接口返回的对象、JSON 字符串与请求头键值数组。 */
+export function normalizeHeader(value: unknown): Record<string, string> {
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value) } catch { return {} }
+  }
+  if (!value || typeof value !== 'object') return {}
+  const pairs: [string, unknown][] = Array.isArray(value)
+    ? value.flatMap((k, i) => i % 2 === 0 && typeof k === 'string' ? [[k, value[i + 1]] as [string, unknown]] : [])
+    : Object.entries(value)
+  const out: Record<string, string> = {}
+  for (const [key, v] of pairs) {
+    if (!/^[\w-]+$/.test(key) || typeof v !== 'string' || /[\r\n\0]/.test(v)) continue
+    if (/^(host|content-length|connection|transfer-encoding|upgrade|__proto__|proxy-.+)$/i.test(key)) continue
+    const k = key.toLowerCase() === 'ua' ? 'User-Agent' : key.toLowerCase().replace(/(^|-)\w/g, (s) => s.toUpperCase())
+    out[k] = v
+  }
+  return out
 }
 
 export interface RawResponse {
@@ -54,10 +75,22 @@ export async function request(url: string, options: RequestOptions = {}): Promis
       method: options.method ?? 'GET',
       headers,
       body: options.body,
-      redirect: 'follow',
+      redirect: options.redirect ?? 'follow',
       signal: controller.signal
     })
-    const buffer = Buffer.from(await res.arrayBuffer())
+    const chunks: Uint8Array[] = []
+    let size = 0
+    if (res.body) {
+      for await (const chunk of res.body) {
+        size += chunk.byteLength
+        if (options.maxBytes && size > options.maxBytes) {
+          controller.abort()
+          throw new Error('响应内容超出大小限制')
+        }
+        chunks.push(chunk)
+      }
+    }
+    const buffer = Buffer.concat(chunks, size)
     const flatHeaders: Record<string, string> = {}
     res.headers.forEach((v, k) => {
       flatHeaders[k] = v

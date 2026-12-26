@@ -1,0 +1,20 @@
+{
+  "name": "安卓 TVBox 结构示例",
+  "notice": "示例域名用于演示结构，请换成实际可用的接口。",
+  "sites": [
+    { "key": "xml", "name": "XML 站", "type": 0, "api": "https://example.org/xml" },
+    { "key": "json", "name": "JSON 站", "type": 1, "api": "https://example.org/api.php/provide/vod", "searchable": 1 },
+    { "key": "t4", "name": "T4 站", "type": 4, "api": "https://example.org/t4", "ext": "demo" },
+    { "key": "js", "name": "JS 站", "type": 3, "api": "https://example.org/spider.js", "ext": { "lang": "zh" } }
+  ],
+  "lives": [
+    { "name": "频道列表", "url": "https://example.org/live.m3u" },
+    { "group": "示例分组", "channels": [
+      { "name": "示例频道", "urls": ["https://example.org/live.m3u8"] }
+    ] }
+  ],
+  "parses": [
+    { "name": "示例解析", "type": 1, "url": "https://example.org/parse?url=", "ext": { "flag": ["demo"] } }
+  ],
+  "flags": ["demo"]
+}

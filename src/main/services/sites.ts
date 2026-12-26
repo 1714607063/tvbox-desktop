@@ -1,23 +1,52 @@
+import { createHash } from 'node:crypto'
 import * as cheerio from 'cheerio'
-import type { Site, TestResult } from '@shared/types'
-import { buildCmsUrl, isCmsOk } from './cms'
-import { fetchText, matchHeaderRules } from './http'
+import type { Site, SiteTestStats, TestResult } from '@shared/types'
+import { asArray, isCmsOk } from './cms'
+import { hasCatalog, requestVod, resolveHeader } from './vod'
+import { searchXbpq } from './xbpq'
+import { fetchText } from './http'
 import { getSettings } from './settings'
 import { getParsed, listSources } from './sources'
 import { readStore, writeStore } from './store'
 
 const NAME = 'sites'
 
+interface TestHistory {
+  // 旧版只保存了一次耗时，没有对应的测试时间。
+  samples: Array<{ at: number | null; ms: number; ok: boolean }>
+  successes: number
+  totalMs: number
+}
+
 export interface SiteOverride {
   enabled?: boolean
   order?: number
   health?: number
+  testHistory?: Record<string, TestHistory>
   header?: Record<string, string>
   timeout?: number
   name?: string
 }
 
 type OverrideMap = Record<string, SiteOverride>
+
+// 同名站点换订阅或接口后分别统计，不把可能带凭据的接口地址写进记录。
+function historyKey(site: Site): string {
+  const endpoint = [site.sourceId, site.protocol, site.api, site.ext, site.rules?.search]
+  return createHash('sha256').update(JSON.stringify(endpoint)).digest('hex')
+}
+
+function legacyHistory(health?: number): TestHistory {
+  if (health !== undefined && health >= 0) {
+    return { samples: [{ at: null, ms: health, ok: true }], successes: 1, totalMs: health }
+  }
+  return { samples: [], successes: 0, totalMs: 0 }
+}
+
+function summarize(history: TestHistory): SiteTestStats {
+  const { samples, successes, totalMs } = history
+  return { attempts: samples.length, successes, averageMs: successes ? totalMs / successes : undefined }
+}
 
 async function readOverrides(): Promise<OverrideMap> {
   const data = await readStore<OverrideMap>(NAME, {})
@@ -52,7 +81,15 @@ export async function getSites(): Promise<Site[]> {
         if (ov.name) merged.name = ov.name
         if (ov.timeout) merged.timeout = ov.timeout
         if (ov.header) merged.header = { ...merged.header, ...ov.header }
-        if (ov.health !== undefined) merged.health = ov.health
+        const history = ov.testHistory?.[historyKey(site)]
+        if (history) {
+          const last = history.samples.at(-1)
+          merged.health = last?.ok ? last.ms : -1
+          merged.testStats = summarize(history)
+        } else if (!ov.testHistory && ov.health !== undefined) {
+          merged.health = ov.health
+          if (ov.health >= 0) merged.testStats = summarize(legacyHistory(ov.health))
+        }
       }
       out.push(merged)
     }
@@ -89,49 +126,46 @@ export async function setSiteOrder(key: string, order: number): Promise<void> {
   await writeOverrides(map)
 }
 
-/** 合并全局 headers 规则与站点自身请求头 */
-export async function resolveHeader(site: Site, url: string): Promise<Record<string, string>> {
-  const sources = await listSources()
-  const rules = sources
-    .filter((s) => s.enabled)
-    .flatMap((s) => getParsed(s.id)?.headers ?? [])
-  const settings = await getSettings()
-  return {
-    'User-Agent': settings.userAgent,
-    ...matchHeaderRules(url, rules),
-    ...(site.header ?? {})
-  }
-}
-
 /** 连通性测试：发一次最小请求，能解析出结果就算通 */
 export async function testSite(key: string): Promise<TestResult> {
   const site = await getSite(key)
   if (!site) return { ok: false, ms: 0, message: '站点不存在' }
   if (site.unsupported) return { ok: false, ms: 0, message: site.unsupported }
-  if (!site.api) return { ok: false, ms: 0, message: '站点未配置接口地址' }
+  const source = getParsed(site.sourceId)
+  const result = await probeSite(site)
+  // 同一个 key 可能已换成新的接口，旧测试不能覆盖新配置。
+  if (source !== getParsed(site.sourceId)) throw new Error('站点配置已更新，请重新测试')
+  const testStats = await saveHealth(site, result)
+  return { ...result, testStats }
+}
+
+async function probeSite(site: Site): Promise<TestResult> {
+  if (!site.api && site.protocol !== 'xbpq') return { ok: false, ms: 0, message: '站点未配置接口地址' }
 
   const settings = await getSettings()
   const timeout = site.timeout ?? settings.timeout
   const start = Date.now()
 
   try {
-    if (site.type === 3 || site.type === 4) {
-      const url = buildCmsUrl(site, { ac: 'detail', pg: 1 })
-      const header = await resolveHeader(site, url)
-      const text = await fetchText(url, { header, timeout })
-      const payload = JSON.parse(text.replace(/^\uFEFF/, '').trim())
+    if (hasCatalog(site)) {
+      const payload = await requestVod(site, { ac: 'detail', pg: 1 })
       if (!isCmsOk(payload)) {
         return { ok: false, ms: Date.now() - start, message: `接口返回异常：${(payload as any).msg ?? 'code 非成功'}` }
       }
-      const list = (payload as any).list
-      const count = Array.isArray(list) ? list.length : 0
+      const list = asArray<Record<string, unknown>>(payload.list)
+      const count = list.length || asArray(payload.class).length
       if (!count) return { ok: false, ms: Date.now() - start, message: '接口连通但未返回数据' }
-      const sample = String((list[0] as any)?.vod_name ?? '')
-      await saveHealth(key, Date.now() - start)
-      return { ok: true, ms: Date.now() - start, message: `正常，返回 ${count} 条`, sample }
+      const sample = String(list[0]?.vod_name ?? '')
+      return { ok: true, ms: Date.now() - start, message: list.length ? `正常，返回 ${count} 条` : `正常，返回 ${count} 个分类`, sample }
     }
 
-    if (site.type === 1) {
+    if (site.protocol === 'xbpq') {
+      const rows = await searchXbpq(site, '测试', 1)
+      const ms = Date.now() - start
+      if (!rows.length) return { ok: false, ms, message: '未匹配到搜索结果，请检查 XBPQ 规则' }
+      return { ok: true, ms, message: '搜索规则可用', sample: rows[0].vod_name }
+    }
+    if (site.protocol === 'html') {
       // 网页规则站：请求搜索地址，再用 rules.list 选择器验证页面结构是否还认得出来。
       // 注意 rules.list 是 CSS 选择器而不是 URL，不能拿它去发请求。
       const selector = site.rules?.list?.trim()
@@ -153,22 +187,33 @@ export async function testSite(key: string): Promise<TestResult> {
             message: `页面可访问，但列表选择器「${selector}」没有匹配到节点，规则可能已失效`
           }
         }
-        await saveHealth(key, Date.now() - start)
         return { ok: true, ms: Date.now() - start, message: `正常，匹配到 ${count} 个列表节点` }
       }
-      await saveHealth(key, Date.now() - start)
       return { ok: true, ms: Date.now() - start, message: `正常，页面 ${len} 字节` }
     }
 
     return { ok: false, ms: 0, message: site.unsupported ?? '该类型暂不支持测试' }
   } catch (err) {
-    await saveHealth(key, -1)
     return { ok: false, ms: Date.now() - start, message: (err as Error).message }
   }
 }
 
-async function saveHealth(key: string, ms: number): Promise<void> {
+async function saveHealth(site: Site, result: TestResult): Promise<SiteTestStats> {
   const map = await readOverrides()
-  map[key] = { ...(map[key] ?? {}), health: ms }
+  const ov = map[site.key] ?? {}
+  const key = historyKey(site)
+  const history = ov.testHistory?.[key] ?? legacyHistory(ov.testHistory ? undefined : ov.health)
+  // 逐次记录，失败也保留实际等待时间。只累计成功耗时，避免查询列表时重扫所有记录。
+  history.samples.push({ at: Date.now(), ms: result.ms, ok: result.ok })
+  if (result.ok) {
+    history.successes++
+    history.totalMs += result.ms
+  }
+  map[site.key] = {
+    ...ov,
+    health: result.ok ? result.ms : -1,
+    testHistory: { ...ov.testHistory, [key]: history }
+  }
   await writeOverrides(map)
+  return summarize(history)
 }

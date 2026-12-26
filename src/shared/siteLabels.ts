@@ -6,7 +6,11 @@ export const SITE_TYPE_LABEL: Record<SiteType, string> = {
   1: '网页规则',
   2: '未知类型',
   3: '苹果CMS',
-  4: 'CMS 变体'
+  4: 'JSON 接口',
+  5: 'XML 接口',
+  6: 'T4 接口',
+  7: 'JS Spider',
+  8: 'XBPQ 规则'
 }
 
 /** 徽标配色，对应 global.css 里的 tag-* 类 */
@@ -15,5 +19,9 @@ export const SITE_TYPE_TAG: Record<SiteType, string> = {
   1: 'tag-accent',
   2: 'tag-danger',
   3: 'tag-success',
-  4: 'tag-outline'
+  4: 'tag-outline',
+  5: 'tag-accent',
+  6: 'tag-success',
+  7: 'tag-accent',
+  8: 'tag-outline'
 }

@@ -87,6 +87,7 @@ function makeM3u8Loader(referer?: string) {
 
 export interface ArtOptions {
   url: string
+  format?: string
   referer?: string
   accent?: string
   poster?: string
@@ -95,7 +96,7 @@ export interface ArtOptions {
 }
 
 export function createArt(el: HTMLDivElement, opts: ArtOptions): Artplayer {
-  const hls = isHls(opts.url)
+  const hls = isHls(opts.url) || /mpegurl|m3u8|^hls$/i.test(opts.format ?? '')
   return new Artplayer({
     container: el,
     url: opts.url,

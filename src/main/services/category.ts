@@ -1,9 +1,9 @@
 import type { CategoryBucket, CategoryPage, CategorySiteIds, CategorySub, Site, SiteClass, SiteSearchResult, Vod } from '@shared/types'
-import { buildCmsBrowseUrl, buildCmsUrl, asArray, isCmsOk } from './cms'
-import { fetchText, parseLooseJson } from './http'
+import { asArray, isCmsOk } from './cms'
+import { hasCatalog, requestVod } from './vod'
 import { cmsItemToVod } from './search'
 import { getSettings } from './settings'
-import { getSites, resolveHeader } from './sites'
+import { getSites } from './sites'
 
 /**
  * 分类浏览。
@@ -18,8 +18,7 @@ import { getSites, resolveHeader } from './sites'
  *
  * 三个实测结论决定了查询方式：
  *   1. 父分类 id 查不出东西（`t=1` 返回 0 条），必须展开到叶子分类；
- *   2. 重复的 t 参数是按 OR 处理的（`t=6&t=7` 的 total 等于两者各自之和），
- *      所以一次请求就能覆盖一个站点在某个分类下的全部叶子；
+ *   2. 多个 t 的语义因接口而异，逐个查询叶子分类后合并；
  *   3. **归并必须按叶子分类名来判**，不能只看顶层分类：天堂／量子的「记录片」
  *      挂在「电影片」下面，非凡／天堂的「短剧」挂在「连续剧」下面，量子／天堂的
  *      「动画片」也挂在「电影片」下面——只看顶层就会把这些全算进电影或电视剧。
@@ -126,17 +125,23 @@ const SUBS: Record<string, Array<{ name: string; re: RegExp }>> = {
   纪录片: [{ name: '纪录片', re: /纪录|记录|纪实/ }]
 }
 
-interface ClassCacheEntry {
-  at: number
-  classes: SiteClass[]
+const CLASS_TTL = 10 * 60 * 1000
+const CLASS_RETRY = 5 * 60 * 1000
+type CatalogProgress = (buckets: CategoryBucket[]) => void
+
+interface Catalog {
+  entries: Map<string, { leaves: Leaf[]; expiresAt: number }>
+  buckets: CategoryBucket[]
+  nextRefresh: number
+  pending?: Promise<CategoryBucket[]>
+  listeners: Set<CatalogProgress>
 }
 
-/** 分类树半天不会变，缓存 10 分钟，免得每次进目录页都打一轮请求 */
-const CLASS_TTL = 10 * 60 * 1000
-const classCache = new Map<string, ClassCacheEntry>()
-const inflight = new Map<string, Promise<SiteClass[]>>()
-/** 换一次配置源就 +1，用来认出「还在飞的那次请求」属于上一套源 */
-let categoryGeneration = 0
+function emptyCatalog(): Catalog {
+  return { entries: new Map(), buckets: [], nextRefresh: 0, listeners: new Set() }
+}
+
+let catalog = emptyCatalog()
 
 /**
  * 配置源一变就把分类树缓存清掉。
@@ -145,11 +150,8 @@ let categoryGeneration = 0
  * 所以由 index.ts 在增删改/同步配置源时主动作废。
  */
 export function clearCategoryCache(): void {
-  classCache.clear()
-  inflight.clear()
-  // inflight.clear() 只是让后来者重新发请求，**已经在飞的那次**跑完照样会
-  // 把结果写进 classCache —— 于是上一套源的分类树又盖回来了。用代次号挡住。
-  categoryGeneration++
+  // 整体替换，旧请求即便晚到，也不能覆盖新目录或清除新请求。
+  catalog = emptyCatalog()
 }
 
 function str(value: unknown): string {
@@ -235,7 +237,11 @@ function collectLeaves(classes: SiteClass[]): Leaf[] {
       (r) => r.leaf.test(leaf.name) && chain.some((c) => r.parent.test(c.name))
     )
     if (follow) bucket = follow.bucket
-    if (!bucket) continue
+    // Android XML、T4 常只返回扁平分类，没有「电影」等父节点。
+    if (!bucket && /^(动作|爱情|战争|科幻|恐怖|剧情|喜剧|惊悚|悬疑|犯罪)(片|电影)?$/.test(leaf.name)) {
+      bucket = '电影'
+    }
+    if (!bucket) bucket = '其他'
 
     const sub = subOf(bucket, leaf.name)
     const rules = SUBS[bucket] ?? []
@@ -245,55 +251,115 @@ function collectLeaves(classes: SiteClass[]): Leaf[] {
   return leaves
 }
 
-async function loadClasses(site: Site): Promise<SiteClass[]> {
-  const cached = classCache.get(site.key)
-  if (cached && Date.now() - cached.at < CLASS_TTL) return cached.classes
-
-  const pending = inflight.get(site.key)
-  if (pending) return pending
-
-  const gen = categoryGeneration
-
-  const task = (async (): Promise<SiteClass[]> => {
-    try {
-      const url = buildCmsUrl(site, { ac: 'list' })
-      const text = await fetchText(url, { header: await resolveHeader(site, url) })
-      const payload = parseLooseJson(text)
-      if (!isCmsOk(payload)) return []
-      const classes = normalizeClasses((payload as Record<string, unknown>).class)
-      // 期间换过配置源就别写回缓存了，否则上一套源的分类树会盖住新的
-      if (gen === categoryGeneration) classCache.set(site.key, { at: Date.now(), classes })
-      return classes
-    } catch {
-      // 分类拉不到不该让整个目录页崩掉，当作这个站点没有目录
-      return []
-    } finally {
-      inflight.delete(site.key)
-    }
-  })()
-
-  inflight.set(site.key, task)
-  return task
+async function loadLeaves(site: Site): Promise<Leaf[]> {
+  try {
+    const payload = await requestVod(site, { ac: 'list' })
+    return isCmsOk(payload) ? collectLeaves(normalizeClasses(payload.class)) : []
+  } catch {
+    return []
+  }
 }
 
-/** 汇总各站点的分类，按「大类 → 子分类」归并后返回目录 */
-export async function listCategories(): Promise<CategoryBucket[]> {
-  const sites = (await getSites()).filter((s) => s.enabled && (s.type === 3 || s.type === 4))
-  const trees = await Promise.all(
-    sites.map(async (site) => ({ site, classes: await loadClasses(site) }))
-  )
+// 第一批结果立即显示，短时间内返回的多站点、多子分类结果合并推送。
+function batchProgress(publish: () => void) {
+  let next = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const emit = (): void => {
+    timer = undefined
+    next = Date.now() + 80
+    publish()
+  }
+  return {
+    schedule(): void {
+      if (timer) return
+      const delay = next - Date.now()
+      if (delay > 0) timer = setTimeout(emit, delay)
+      else emit()
+    },
+    stop(): void { clearTimeout(timer) }
+  }
+}
 
+/** 同一套源只跑一轮目录请求。冷启动时快站先展示，后续仅重查已过期的站点。 */
+export async function listCategories(onProgress?: CatalogProgress): Promise<CategoryBucket[]> {
+  const current = catalog
+  if (Date.now() < current.nextRefresh) return current.buckets
+  if (!current.pending) {
+    current.pending = refreshCatalog(current).finally(() => {
+      current.pending = undefined
+      current.listeners.clear()
+    })
+  }
+  if (onProgress) {
+    current.listeners.add(onProgress)
+    if (current.buckets.length) onProgress(current.buckets)
+  }
+  return current.pending
+}
+
+/** 切换分类和翻页直接用当前快照，过期后在后台更新，不让慢站挡住影片请求。 */
+async function getBrowseCategories(): Promise<CategoryBucket[]> {
+  if (!catalog.buckets.length) return listCategories()
+  if (!catalog.pending && Date.now() >= catalog.nextRefresh) {
+    void listCategories().catch(() => { /* 读取配置失败时仍可用现有目录 */ })
+  }
+  return catalog.buckets
+}
+
+async function refreshCatalog(current: Catalog): Promise<CategoryBucket[]> {
+  const [all, settings] = await Promise.all([getSites(), getSettings()])
+  const sites = all.filter((s) => s.enabled && hasCatalog(s))
+  const now = Date.now()
+  const due = sites.filter((s) => (current.entries.get(s.key)?.expiresAt ?? 0) <= now)
+  const concurrency = Math.min(32, Math.max(1, settings.concurrency || 8))
+  let dirty = false
+  const progress = batchProgress(() => {
+    if (current !== catalog) return
+    current.buckets = groupCategories(sites, current.entries)
+    dirty = false
+    for (const notify of current.listeners) notify(current.buckets)
+  })
+  let cursor = 0
+  const worker = async (): Promise<void> => {
+    while (current === catalog && cursor < due.length) {
+      const site = due[cursor++]
+      const leaves = await loadLeaves(site)
+      if (current !== catalog) return
+      // 异常、失败码或空目录都冷却 5 分钟。短暂中断时保留上次可用的分类。
+      const previous = current.entries.get(site.key)
+      current.entries.set(site.key, {
+        leaves: leaves.length ? leaves : previous?.leaves ?? [],
+        expiresAt: Date.now() + (leaves.length ? CLASS_TTL : CLASS_RETRY)
+      })
+      if (!leaves.length) continue
+      dirty = true
+      progress.schedule()
+    }
+  }
+  try {
+    await Promise.all(Array.from({ length: Math.min(due.length, concurrency) }, worker))
+  } finally {
+    progress.stop()
+  }
+  if (current !== catalog) return []
+  if (dirty) current.buckets = groupCategories(sites, current.entries)
+  current.nextRefresh = Math.min(...sites.map((s) => current.entries.get(s.key)!.expiresAt))
+  return current.buckets
+}
+
+function groupCategories(sites: Site[], entries: Catalog['entries']): CategoryBucket[] {
   // 大类 → 子分类 → 站点 → 叶子 id
   const grouped = new Map<string, Map<string, Map<string, { name: string; ids: Set<string>; order: number }>>>()
 
-  for (const { site, classes } of trees) {
-    for (const leaf of collectLeaves(classes)) {
+  // 始终按站点配置顺序归并，网络响应先后不影响最终顺序。
+  for (const site of sites) {
+    for (const leaf of entries.get(site.key)?.leaves ?? []) {
       const subs = grouped.get(leaf.bucket) ?? new Map()
       grouped.set(leaf.bucket, subs)
       const sitesOfSub = subs.get(leaf.sub) ?? new Map()
       subs.set(leaf.sub, sitesOfSub)
       const entry = sitesOfSub.get(site.key) ?? { name: site.name, ids: new Set<string>(), order: leaf.order }
-      for (const id of leafIds(classes, leaf.id)) entry.ids.add(id)
+      entry.ids.add(leaf.id)
       sitesOfSub.set(site.key, entry)
     }
   }
@@ -333,17 +399,14 @@ interface SitePage {
 
 async function browseSite(
   site: Site,
-  typeIds: string[],
+  typeId: string,
   page: number,
   limit: number
 ): Promise<SitePage> {
   const started = Date.now()
   try {
-    // ac=detail 会把 vod_play_url 一起带回来，详情页就不用再请求一次
-    const url = buildCmsBrowseUrl(site, 'detail', typeIds, page)
-    const text = await fetchText(url, { header: await resolveHeader(site, url) })
+    const payload = await requestVod(site, { ac: 'detail', pg: page, t: typeId })
     const ms = Date.now() - started
-    const payload = parseLooseJson(text)
     if (!isCmsOk(payload)) {
       const msg = str((payload as Record<string, unknown>)?.msg) || '接口返回异常'
       return { result: fail(site, `接口返回异常：${msg}`, ms), pageCount: 0 }
@@ -396,13 +459,20 @@ function interleave(lists: Vod[][]): Vod[] {
  * 打开某个大类（可选某个子分类）的一页。
  * `sub` 传空串表示「全部」，这时会把该大类下**每个**子分类都查一遍再合并。
  */
-export async function browseCategory(bucket: string, sub = '', page = 1): Promise<CategoryPage> {
-  const categories = await listCategories()
+export async function browseCategory(
+  bucket: string,
+  sub = '',
+  page = 1,
+  onProgress?: (partial: CategoryPage) => void
+): Promise<CategoryPage> {
+  const current = catalog
+  let categories = await getBrowseCategories()
   const target = categories.find((c) => c.name === bucket)
   if (!target) throw new Error(`没有找到「${bucket}」这个分类`)
 
-  const picked = sub ? target.subs.filter((s) => s.name === sub) : target.subs
-  if (!picked.length) throw new Error(`「${bucket}」下没有「${sub}」这个子分类`)
+  if (sub && !target.subs.some((s) => s.name === sub)) {
+    throw new Error(`「${bucket}」下没有「${sub}」这个子分类`)
+  }
 
   const limit = 30
   const all = await getSites()
@@ -411,40 +481,67 @@ export async function browseCategory(bucket: string, sub = '', page = 1): Promis
   // 一个子分类一个请求。**不能把多个叶子 id 塞进同一次请求**：重复的 t 参数
   // 服务端只认最后一个（实测 t=6&t=7 的 total 等于 t=7，返回的也全是喜剧片），
   // 所以「全部」只能分开查、拿回结果以后自己合并。
-  interface Job {
-    siteKey: string
-    siteName: string
-    site: Site
-    ids: string[]
-  }
-  const jobs: Job[] = []
-  for (const s of picked) {
-    for (const entry of s.sites) {
-      const site = byKey.get(entry.siteKey)
-      if (site) jobs.push({ siteKey: entry.siteKey, siteName: entry.siteName, site, ids: entry.typeIds })
+  const jobs: { site: Site; typeId: string }[] = []
+  const scheduled = new Set<string>()
+  function addJobs(subs: CategorySub[]): void {
+    for (const s of subs) {
+      if (sub && s.name !== sub) continue
+      for (const entry of s.sites) {
+        const site = byKey.get(entry.siteKey)
+        if (!site?.enabled) continue
+        for (const typeId of entry.typeIds) {
+          const key = JSON.stringify([site.key, typeId])
+          if (scheduled.has(key)) continue
+          scheduled.add(key)
+          jobs.push({ site, typeId })
+        }
+      }
     }
   }
+  addJobs(target.subs)
 
   const settings = await getSettings()
   const concurrency = Math.max(1, Math.min(32, settings.concurrency ?? 8))
-  const pages: SitePage[] = new Array(jobs.length)
+  const pages: SitePage[] = []
+  const snapshot = (): CategoryPage => mergeCategoryPage(bucket, sub, page, pages, limit)
   let cursor = 0
+  let done = 0
+  const progress = batchProgress(() => onProgress?.(snapshot()))
   const worker = async (): Promise<void> => {
-    for (;;) {
+    while (current === catalog && cursor < jobs.length) {
       const index = cursor++
-      if (index >= jobs.length) return
       const job = jobs[index]
-      pages[index] = await browseSite(job.site, job.ids, page, limit)
+      const part = await browseSite(job.site, job.typeId, page, limit)
+      if (current !== catalog) return
+      pages[index] = part
+      done++
+      // 刚进目录就点开分类时，补查这期间新到的站点，不等尚未返回的目录。
+      if (categories !== current.buckets) {
+        categories = current.buckets
+        addJobs(categories.find((c) => c.name === bucket)?.subs ?? [])
+      }
+      if (onProgress && part.result.ok && done < jobs.length) progress.schedule()
     }
   }
-  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()))
+  try {
+    await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker))
+    return snapshot()
+  } finally {
+    progress.stop()
+  }
+}
 
-  // 按站点归拢，同一站点的多个子分类合并成一条结果（界面上一站一个 chip）
-  const perSite = new Map<string, { siteName: string; results: SiteSearchResult[] }>()
-  for (let i = 0; i < jobs.length; i++) {
-    const slot = perSite.get(jobs[i].siteKey) ?? { siteName: jobs[i].siteName, results: [] }
-    slot.results.push(pages[i].result)
-    perSite.set(jobs[i].siteKey, slot)
+/** 中间结果和最终页按同样的规则合并，保留原任务顺序，跳过尚未返回的请求。 */
+function mergeCategoryPage(
+  bucket: string, sub: string, page: number, pages: SitePage[], limit: number
+): CategoryPage {
+  const perSite = new Map<string, SitePage[]>()
+  for (const part of pages) {
+    if (!part) continue
+    const key = part.result.siteKey
+    const slot = perSite.get(key) ?? []
+    slot.push(part)
+    perSite.set(key, slot)
   }
 
   const results: SiteSearchResult[] = []
@@ -452,30 +549,18 @@ export async function browseCategory(bucket: string, sub = '', page = 1): Promis
   // 合并出来的第 N 页才是完整的
   const siteDepth: number[] = []
   for (const [siteKey, slot] of perSite) {
-    const ok = slot.results.filter((r) => r.ok)
-    const list = interleave(ok.map((r) => r.list)).slice(0, limit)
+    const list = interleave(slot.filter((p) => p.result.ok).map((p) => p.result.list)).slice(0, limit)
     if (!list.length) {
-      results.push(
-        slot.results.find((r) => !r.ok) ?? {
-          siteKey,
-          siteName: slot.siteName,
-          ok: false,
-          ms: 0,
-          message: '这个分类下没有返回内容',
-          list: []
-        }
-      )
+      results.push(slot[0].result)
       continue
     }
-    const depths = jobs
-      .map((job, i) => (job.siteKey === siteKey ? pages[i].pageCount : 0))
-      .filter((n) => n > 0)
+    const depths = slot.map((p) => p.pageCount).filter((n) => n > 0)
     if (depths.length) siteDepth.push(Math.min(...depths))
     results.push({
       siteKey,
-      siteName: slot.siteName,
+      siteName: slot[0].result.siteName,
       ok: true,
-      ms: Math.max(...slot.results.map((r) => r.ms)),
+      ms: Math.max(...slot.map((p) => p.result.ms)),
       message: `返回 ${list.length} 条`,
       list
     })

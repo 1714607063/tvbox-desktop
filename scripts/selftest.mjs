@@ -517,7 +517,7 @@ check(
 )
 check('还没有选分类时不出内容', await evalJs("document.querySelectorAll('.vod-card').length"), 0)
 
-// ---- 选中大类：默认落在第一个子分类 ----
+// ---- 首次选中大类：默认只请求第一个子分类 ----
 const pickCategory = (name) =>
   evalJs(`[...document.querySelectorAll('.cat-card, .sub-bar .chip')]
     .find(b => b.textContent.startsWith(${JSON.stringify(name)})).click()`)
@@ -525,9 +525,9 @@ await pickCategory('电影')
 const firstPage = await waitFor("document.querySelectorAll('.vod-card').length", (v) => v >= 2, 15000)
 check('选中大类后出海报卡', firstPage, (v) => v >= 2)
 check(
-  '大类里默认选中第一个子分类',
-  await evalJs("document.querySelector('.page-sub')?.textContent ?? ''"),
-  (v) => /电影 · 动作/.test(String(v))
+  '首次进入大类默认选中第一个子分类',
+  await evalJs("document.querySelector('.sub-bar .chip.active')?.firstChild?.textContent"),
+  '动作'
 )
 const subChips = await evalJs(
   "[...document.querySelectorAll('.sub-bar .chip')].map((e) => e.textContent).join('|')"
@@ -537,29 +537,18 @@ check(
   ['全部', '动作', '喜剧'].every((n) => String(subChips).includes(n)),
   true
 )
-check('默认那一屏只查了叶子 6', state.typeCalls.every((t) => t.length === 1 && t[0] === '6'), true)
-// 桩每页只给 2 条，一屏装不满，哨兵一开始就在视口里，所以自动加载会紧接着把
-// 第 2 页也拉过来（pageCalls 变成 [1,1,2,2]）。这里只断言「头两次是第 1 页」。
-check('首屏把两个站点都请求了第 1 页', state.pageCalls.slice(0, 2), [1, 1])
-
-// ---- 切到「全部」：每个叶子各发一次请求，绝不并列进同一个 t ----
+// 排除后台预取的后续页，检查只有手动点击「全部」才会查询所有子分类。
+const firstPageTypes = () => state.typeCalls.filter((_, i) => state.pageCalls[i] === 1).flat()
+check('默认只请求两个站点的动作片首页', firstPageTypes(), ['6', '6'])
 state.pageCalls = []
 state.typeCalls = []
 await pickCategory('全部')
-const allDeadline = Date.now() + 20000
-while (
-  !(
-    state.typeCalls.some((t) => t[0] === '6') && state.typeCalls.some((t) => t[0] === '7')
-  ) &&
-  Date.now() < allDeadline
-) {
-  await sleep(300)
-}
-check(
-  '「全部」把两个叶子都查了',
-  [state.typeCalls.some((t) => t[0] === '6'), state.typeCalls.some((t) => t[0] === '7')],
-  [true, true]
-)
+const cardsPerPage = 4
+const cardTitles = "[...document.querySelectorAll('.vod-card-title')].map(e => e.textContent)"
+const hasType = (id) => (titles) =>
+  Array.isArray(titles) && titles.some((s) => s.includes(`分类片${id}第1页`))
+const headBeforeMore = (await waitFor(cardTitles, hasType(7))).slice(0, 3)
+check('手动选择「全部」请求两个站点的全部子分类首页', firstPageTypes().sort(), ['6', '6', '7', '7'])
 check(
   '每个请求只带一个叶子（重复 t 是「最后一个生效」，不能并列）',
   state.typeCalls.every((t) => t.length === 1),
@@ -571,11 +560,6 @@ check('没有请求父分类 1 或伦理片 34', !state.typeCalls.some((t) => t[
 // 翻页不能把已经上屏的卡片重排：新一页里和前面同名的条目会让那一组多出一个源，
 // 而默认排序的第一关键字就是源数，整块会跳到最前面 —— 看起来就是「一翻页全部刷新」。
 // 两个叶子各 2 张，大窗口可能在脚本第一次读取时就自动加载完 3 页了。
-const cardsPerPage = 4
-const cardTitles = "[...document.querySelectorAll('.vod-card-title')].map(e => e.textContent)"
-const hasType = (id) => (titles) =>
-  Array.isArray(titles) && titles.some((s) => s.includes(`分类片${id}第1页`))
-const headBeforeMore = (await waitFor(cardTitles, hasType(7))).slice(0, 3)
 await evalJs("document.querySelector('.app-content').scrollTop = 999999")
 const scrolled = await waitFor(
   "document.querySelector('.load-more')?.textContent ?? ''",
@@ -601,13 +585,18 @@ await pickCategory('电视剧')
 check('切到电视剧后显示国产剧', await waitFor(cardTitles, hasType(13)), hasType(13))
 state.pageCalls = []
 state.typeCalls = []
-const firstPageTypes = () => state.typeCalls.filter((_, i) => state.pageCalls[i] === 1).flat()
 await pickCategory('电影')
 const restoredMovies = (titles) => hasType(6)(titles) && hasType(7)(titles) && titles.length >= cardsAfterMore
 check('切回电影保留「全部」及已加载的分页', await waitFor(cardTitles, restoredMovies), restoredMovies)
+check('切回「全部」不重复请求第一页', firstPageTypes(), [])
 await pickCategory('动作')
 const onlyAction = (titles) => hasType(6)(titles) && !hasType(7)(titles)
-check('切回动作片只显示动作片', await waitFor(cardTitles, onlyAction), onlyAction)
+check('手动选择动作片只显示动作片', await waitFor(cardTitles, onlyAction), onlyAction)
+check('切回动作片沿用首次加载的结果', firstPageTypes(), [])
+await pickCategory('电视剧')
+await waitFor(cardTitles, hasType(13))
+await pickCategory('电影')
+check('切回电影保留手动选择的动作片', await waitFor(cardTitles, onlyAction), onlyAction)
 check('返回已浏览的大类和子分类不重复请求第一页', firstPageTypes(), [])
 
 // 在海报上按下拖动，松开时应只刷新当前子分类，不能误点进详情。

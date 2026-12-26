@@ -1,9 +1,6 @@
+import { load } from 'cheerio'
 import type { Site } from '@shared/types'
-
-/**
- * 苹果CMS(MacCMS V10) 接口地址构造。
- * 同时支持「基地址 + 参数」和「模板地址（含 {ac} {wd} {pg} {t} {ids} 占位符）」两种写法。
- */
+import { parseLooseJson } from './http'
 
 export interface CmsQuery {
   ac?: 'list' | 'detail' | 'videolist'
@@ -12,87 +9,164 @@ export interface CmsQuery {
   t?: number | string
   ids?: number | string
   h?: string
+  filters?: Record<string, string>
 }
 
-const PLACEHOLDERS: Array<[keyof CmsQuery, RegExp]> = [
-  ['ac', /\{ac\}/g],
-  ['wd', /\{(wd|kw|key|keyword)\}/g],
-  ['pg', /\{(pg|page)\}/g],
-  ['t', /\{(t|type|typeid|class)\}/g],
-  ['ids', /\{(ids|id)\}/g]
-]
+type Params = Record<string, string | number | undefined>
 
-export function buildCmsUrl(site: Site, query: CmsQuery): string {
-  const api = site.api ?? ''
-  let templated = false
-  let url = api
+const SLOTS: Record<string, string> = {
+  kw: 'wd', key: 'wd', keyword: 'wd', page: 'pg',
+  type: 't', typeid: 't', class: 't', id: 'ids'
+}
 
-  for (const [key, re] of PLACEHOLDERS) {
-    if (re.test(url)) {
-      templated = true
-      const value = query[key]
-      url = url.replace(re, value === undefined ? '' : encodeURIComponent(String(value)))
+/** 先替换模板，再补齐未使用的参数。保留原有鉴权参数，避免 ac、ids 等重复。 */
+function buildUrl(api: string, query: Params, otherTypes: string[] = []): string {
+  const used = new Set<string>()
+  const rendered = api.replace(
+    /\{(ac|wd|kw|key|keyword|pg|page|t|type|typeid|class|ids|id|h|filter|ext|extend|play|flag|quick)\}/gi,
+    (_, name: string) => {
+      const key = SLOTS[name.toLowerCase()] ?? name.toLowerCase()
+      used.add(key)
+      return encodeURIComponent(String(query[key] ?? ''))
     }
+  )
+  const url = new URL(rendered)
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || used.has(key)) continue
+    if (value === '' && url.searchParams.has(key)) continue
+    url.searchParams.set(key, String(value))
   }
-
-  if (templated) {
-    let out = url.replace(/\{h\}/g, String(query.h ?? ''))
-    // 模板里没有 {ids} 槽位时，详情请求还是要能带上 ids：
-    // 只替换不追加的话，`?ac={ac}&t={t}&pg={pg}&wd={wd}` 这种模板
-    // 永远取不到详情页（实测桩上就是这个现象——点进去一直解析不出剧集）。
-    if (query.ids !== undefined && !/[?&]ids=/.test(out)) {
-      const sep = out.includes('?') ? (out.endsWith('?') || out.endsWith('&') ? '' : '&') : '?'
-      out = `${out}${sep}ids=${encodeURIComponent(String(query.ids))}`
-    }
-    return out
+  if (!used.has('t')) {
+    for (const id of otherTypes) url.searchParams.append('t', id)
   }
-
-  // 基地址模式：安全拼接查询串
-  const params = new URLSearchParams()
-  if (query.ac) params.set('ac', query.ac)
-  if (query.wd !== undefined) params.set('wd', query.wd)
-  if (query.pg !== undefined) params.set('pg', String(query.pg))
-  if (query.t !== undefined && query.t !== '') params.set('t', String(query.t))
-  if (query.ids !== undefined) params.set('ids', String(query.ids))
-
-  const qs = params.toString()
-  if (!qs) return url
-  const sep = url.includes('?') ? (url.endsWith('?') || url.endsWith('&') ? '' : '&') : '?'
-  return `${url}${sep}${qs}`
+  return url.toString()
 }
 
 /**
- * 分类浏览用的地址，和 buildCmsUrl 的区别是 t 可以传多个。
- *
- * 苹果CMS 把同一个大类拆成一堆叶子分类（电影 → 动作片/喜剧片/爱情片…），
- * 而**父分类 id 查不出任何东西**（实测 t=1 返回 0 条），只能落到叶子上。
- *
- * 注意：**不要指望把多个叶子 id 并列进同一次请求**。实测重复的 t 参数是
- * 「最后一个生效」而不是 OR——`t=6&t=7` 的 total 等于 t=7 的 total、返回的也全是
- * 喜剧片，`t=6,7` 则只认第一个。所以调用方（category.ts）对每个子分类单独发一次请求，
- * 拿回来自己合并；这里传多个 id 只是给模板式站点留个兜底。
- * 模板式站点只有一个 {t} 槽位，塞不下多个值，只取第一个叶子。
+ * T4 的站点配置用 extend，分类筛选条件用 ext。首页同时返回分类和推荐，
+ * 不能像普通 CMS 一样发 ac=detail，否则有些服务会当作空的详情请求。
  */
-export function buildCmsBrowseUrl(site: Site, ac: string, types: string[], pg: number): string {
-  const api = site.api ?? ''
-  // 只要地址里有任何占位符就算模板式。不能只认 {t}：像
-  // `...?ac={ac}&pg={pg}&wd={wd}` 这种没有 {t} 的模板，如果走下面的「追加参数」
-  // 分支，模板里的字面量 {ac}/{pg}/{wd} 会和新参数同时留在 URL 上，
-  // 服务端读到哪一个完全看它先取哪个，等于随机。
-  const templated = /\{(ac|wd|kw|key|keyword|pg|page|t|type|typeid|class|ids|id|h)\}/.test(api)
-  if (templated) {
-    return buildCmsUrl(site, { ac: ac as CmsQuery['ac'], t: types[0] ?? '', pg })
+function requestParams(site: Site, query: CmsQuery): Params {
+  const { ac, wd, pg, t, ids, h, filters } = query
+  if (site.protocol === 't4') {
+    const extend = site.ext
+    if (ids !== undefined) return { ac: 'detail', ids, extend }
+    if (wd !== undefined) return { ac: 'detail', wd, pg, quick: 'false', extend }
+    if (t !== undefined && t !== '') {
+      const ext = filters && Object.keys(filters).length
+        ? Buffer.from(JSON.stringify(filters), 'utf8').toString('base64')
+        : ''
+      return { ac: 'detail', filter: 'true', t, pg, ext, extend }
+    }
+    return { filter: 'true', extend }
   }
-  const params = new URLSearchParams()
-  params.set('ac', ac)
-  for (const t of types) if (t) params.append('t', t)
-  params.set('pg', String(pg))
-  const sep = api.includes('?') ? (api.endsWith('?') || api.endsWith('&') ? '' : '&') : '?'
-  return `${api}${sep}${params.toString()}`
+
+  // XML 搜索只给关键词和页码。分类树仍用 list，其余内容用 videolist。
+  const params: Params = { ac, wd, pg, t: t === '' ? undefined : t, ids, h }
+  if (site.protocol === 'xml' && ac !== 'list') {
+    params.ac = wd === undefined ? 'videolist' : undefined
+  }
+  if (params.t !== undefined && filters && Object.keys(filters).length) {
+    params.f = JSON.stringify(filters)
+  }
+  return params
+}
+
+export function buildCmsUrl(site: Site, query: CmsQuery): string {
+  return buildUrl(site.api, requestParams(site, query))
+}
+
+export function buildCmsBrowseUrl(
+  site: Site, ac: string, types: string[], pg: number, filters?: Record<string, string>
+): string {
+  // 普通 CMS 基地址沿用多 t 的写法，模板和 T4 每次只取一个分类。
+  const [t, ...rest] = types.filter(Boolean)
+  const params = requestParams(site, { ac: ac as CmsQuery['ac'], t, pg, filters })
+  return buildUrl(site.api, params, site.protocol === 't4' ? [] : rest)
+}
+
+export function buildT4PlayUrl(site: Site, flag: string, id: string): string {
+  return buildUrl(site.api, { play: id, flag, extend: site.ext })
+}
+
+type Payload = Record<string, unknown>
+
+/** 老版采集接口把分类放在 class/ty，播放线路放在 video/dl/dd。 */
+function parseXml(text: string): Payload {
+  const $ = load(text, { xml: { lowerCaseTags: true, lowerCaseAttributeNames: true } })
+  const list = $('list').first()
+  const classes = $('class > ty, class > type').toArray().map((el) => {
+    const node = $(el)
+    return {
+      type_id: node.attr('id') ?? node.attr('type_id'),
+      type_pid: node.attr('pid') ?? node.attr('type_pid') ?? '0',
+      type_name: node.attr('name') || node.text().trim()
+    }
+  })
+  const videos = $('video, list > vod, list > item').toArray().map((el) => {
+    const node = $(el)
+    const get = (selector: string): string => node.children(selector).first().text().trim()
+    const groups = node.find('dd').toArray().map((dd) => ({
+      from: $(dd).attr('flag') || $(dd).attr('from') || '',
+      url: $(dd).text().trim()
+    })).filter((line) => line.url)
+    return {
+      vod_id: get('id,vod_id') || node.attr('id'),
+      vod_name: get('name,vod_name,title'),
+      vod_pic: get('pic,vod_pic'),
+      vod_remarks: get('note,remarks,vod_remarks'),
+      vod_year: get('year,vod_year'),
+      vod_area: get('area,vod_area'),
+      vod_actor: get('actor,vod_actor'),
+      vod_director: get('director,vod_director'),
+      vod_content: get('des,content,vod_content'),
+      vod_score: get('score,vod_score'),
+      type_id: get('tid,type_id'),
+      type_name: get('type,type_name'),
+      vod_play_from: groups.map((line) => line.from).join('$$$') || get('vod_play_from,from'),
+      vod_play_url: groups.map((line) => line.url).join('$$$') || get('vod_play_url,play_url'),
+      vod_play_note: get('vod_play_note')
+    }
+  })
+  if ($('html').length || (!list.length && !classes.length && !videos.length && !$('code').length)) {
+    throw new Error('没有找到 XML 采集接口的分类或影片列表')
+  }
+  return {
+    code: $('code').first().text().trim() || $('rss').attr('code'),
+    msg: $('msg').first().text().trim(),
+    class: classes,
+    page: list.attr('page'),
+    pagecount: list.attr('pagecount'),
+    limit: list.attr('pagesize'),
+    total: list.attr('recordcount'),
+    list: videos
+  }
+}
+
+function record(value: unknown): value is Payload {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** 响应按实际内容识别，兼容标称 XML 但返回 JSON 的接口和 JSONP 外层。 */
+export function parseCmsResponse(text: string): Payload {
+  const body = text.trim()
+  if (body.startsWith('<')) return parseXml(body)
+
+  const jsonp = /^[\w$.]+\s*\(([\s\S]*)\)\s*;?$/.exec(body)
+  const parsed = parseLooseJson(jsonp?.[1] ?? body)
+  if (Array.isArray(parsed)) return { list: parsed.filter(record) }
+  if (!record(parsed)) throw new Error('采集接口未返回有效数据')
+  const data = parsed.data ?? parsed.result
+  const payload = record(data) ? { ...data, ...parsed } : parsed
+  const rows = payload.list ?? (Array.isArray(data) ? data : undefined)
+  if (rows != null) return { ...payload, list: asArray(rows).filter(record) }
+  if (payload.vod_id !== undefined) return { ...payload, list: [payload] }
+  return payload
 }
 
 /** 归一化苹果CMS 返回，容忍 code 为 1 / "1" / "ok" 等写法 */
-export function isCmsOk(payload: unknown): boolean {  if (!payload || typeof payload !== 'object') return false
+export function isCmsOk(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') return false
   const code = (payload as Record<string, unknown>).code
   if (code === undefined || code === null || code === '') return true
   const s = String(code).toLowerCase()

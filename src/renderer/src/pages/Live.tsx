@@ -54,6 +54,7 @@ export function Live(): JSX.Element {
   const [showDead, setShowDead] = useState(false)
   const [probing, setProbing] = useState(false)
   const [picking, setPicking] = useState(false)
+  const selection = useRef(0)
   /** 已经交给主进程探过的地址，避免每次切分组都重探一遍 */
   const warmedRef = useRef<Set<string>>(new Set())
 
@@ -197,10 +198,11 @@ export function Live(): JSX.Element {
     latestRef.current = { picked, lineIndex }
   }, [picked, lineIndex])
 
-  // 换频道/换线路时重建播放器实例 —— Artplayer 的 url 不支持热切换 hls 流
+  // 线路探测期间页面只显示等待提示，容器要等探测结束才挂载。
+  const stageReady = !resolving && !picking && !resolveError
   useEffect(() => {
     const el = stageRef.current
-    if (!el || !url) return
+    if (!stageReady || !el || !url) return
     el.innerHTML = ''
     const art = createArt(el, {
       url,
@@ -225,11 +227,13 @@ export function Live(): JSX.Element {
       artRef.current = null
       art.destroy(false)
     }
-  }, [url, resolved?.referer, settings?.accent, notify])
+  }, [stageReady, url, resolved?.referer, settings?.accent, notify])
 
   /** 点频道：先挑一条体检通过的线路，没有就当场探一遍 */
   const play = useCallback(
     async (channel: LiveChannelEntry): Promise<void> => {
+      const seq = ++selection.current
+      setPicking(false)
       setPicked(channel)
       setPickSeq((n) => n + 1)
 
@@ -245,13 +249,14 @@ export function Live(): JSX.Element {
       setPicking(true)
       try {
         const next = await probe(urls)
+        if (selection.current !== seq) return
         const hit = next ? channel.urls.findIndex((u) => next[u.url]?.ok) : -1
         if (hit > 0) setLineIndex(hit)
         else if (next && hit < 0) {
           notify(`${channel.name}：${urls.length} 条线路都没拉起来，可以换一个频道试试`, 'warn')
         }
       } finally {
-        setPicking(false)
+        if (selection.current === seq) setPicking(false)
       }
     },
     [health, notify, probe]
@@ -437,7 +442,11 @@ export function Live(): JSX.Element {
                             key={u.url}
                             className={`chip chip-source${i === lineIndex ? ' active' : ''}`}
                             title={h ? `${u.url}（${h.ok ? `正常 ${h.ms}ms` : h.error}）` : u.url}
-                            onClick={() => setLineIndex(i)}
+                            onClick={() => {
+                              selection.current++
+                              setPicking(false)
+                              setLineIndex(i)
+                            }}
                           >
                             {i === lineIndex ? <Icon name="check" size={12} /> : null}
                             {h ? <span className={`dot ${h.ok ? 'ok' : 'bad'}`} /> : null}

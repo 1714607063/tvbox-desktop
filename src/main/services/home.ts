@@ -1,9 +1,9 @@
 import type { HomeSection, Site } from '@shared/types'
-import { asArray, buildCmsBrowseUrl, buildCmsUrl, isCmsOk } from './cms'
-import { fetchText, parseLooseJson } from './http'
+import { asArray, isCmsOk } from './cms'
+import { hasCatalog, requestVod } from './vod'
 import { cmsItemToVod } from './search'
 import { getSettings } from './settings'
-import { getSites, resolveHeader } from './sites'
+import { getSites } from './sites'
 import { getParsed, listSources } from './sources'
 
 /** 每个内容位最多放多少条。首页是横向滑动的，太多没必要，也省流量 */
@@ -44,11 +44,6 @@ function matchSite(sites: Site[], ref: string): Site | undefined {
   )
 }
 
-/** 只对苹果CMS 类型的站点拉内容：网页规则站的「最近更新」得靠 HTML 规则，暂时不做 */
-function isCms(site: Site): boolean {
-  return (site.type === 3 || site.type === 4) && site.enabled && !site.unsupported && !!site.api
-}
-
 async function buildPlan(): Promise<{ plans: Plan[]; missing: HomeSection[] }> {
   const sites = (await getSites()).filter((s) => s.enabled)
   const sources = await listSources()
@@ -74,7 +69,7 @@ async function buildPlan(): Promise<{ plans: Plan[]; missing: HomeSection[] }> {
         })
         continue
       }
-      if (!isCms(site)) {
+      if (!hasCatalog(site)) {
         missing.push({
           key: `unsupported:${source.id}:${site.key}`,
           title: title || site.name,
@@ -82,7 +77,7 @@ async function buildPlan(): Promise<{ plans: Plan[]; missing: HomeSection[] }> {
           siteKey: site.key,
           siteName: site.name,
           items: [],
-          error: `${site.name} 不是苹果CMS 类型，首页内容位暂时只支持这类源`
+          error: `${site.name} 暂不支持首页推荐`
         })
         continue
       }
@@ -104,7 +99,7 @@ async function buildPlan(): Promise<{ plans: Plan[]; missing: HomeSection[] }> {
   // 这样第一次用的用户打开首页就有东西看，而不是一片空白。
   if (!plans.length) {
     for (const site of sites) {
-      if (!isCms(site)) continue
+      if (!hasCatalog(site)) continue
       plans.push({
         key: `${site.key}::latest`,
         title: `${site.name} · 最近更新`,
@@ -126,12 +121,7 @@ async function loadSection(plan: Plan): Promise<HomeSection> {
     siteName: plan.site.name
   }
   try {
-    // ac=detail 会连 vod_play_url 一起带回来，点进详情就不用再请求一次
-    const url = plan.typeId
-      ? buildCmsBrowseUrl(plan.site, 'detail', [plan.typeId], 1)
-      : buildCmsUrl(plan.site, { ac: 'detail', pg: 1 })
-    const text = await fetchText(url, { header: await resolveHeader(plan.site, url) })
-    const payload = parseLooseJson(text)
+    const payload = await requestVod(plan.site, { ac: 'detail', pg: 1, t: plan.typeId })
     if (!isCmsOk(payload)) {
       const msg = String((payload as Record<string, unknown>)?.msg ?? '') || 'code 非成功'
       return { ...base, items: [], error: `接口返回异常：${msg}` }

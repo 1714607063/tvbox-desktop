@@ -2,6 +2,7 @@ import type { LiveHealth } from '@shared/types'
 import { isHttpUrl } from '@shared/liveUrl'
 import { DEFAULT_UA, matchHeaderRules } from './http'
 import { getSettings } from './settings'
+import { liveHeadersFor } from './live'
 import { getParsed, listSources } from './sources'
 import { readStore, writeStore } from './store'
 
@@ -57,6 +58,12 @@ async function probeOne(url: string, timeout: number, header: Record<string, str
       // 403/404 是公开源最常见的死法；把状态码原样带出来，用户一眼能看懂
       await res.body?.cancel().catch(() => undefined)
       return { ok: false, ms: Date.now() - started, error: `HTTP ${res.status}` }
+    }
+
+    // 直播列表也可能直接指向音视频流，等待 HLS 标头会把这些频道误判为失效。
+    if (/^(?:video|audio)\//i.test(res.headers.get('content-type') ?? '')) {
+      await res.body?.cancel().catch(() => undefined)
+      return { ok: true, ms: Date.now() - started }
     }
 
     // 只读到够判断为止，然后主动断开 —— 否则会把整条直播流拉完
@@ -150,7 +157,9 @@ export async function probeLines(
       .filter((s) => s.enabled)
       .flatMap((s) => getParsed(s.id)?.headers ?? [])
     const outcomes = await pool(todo, MAX_CONCURRENCY, (url) =>
-      probeOne(url, timeout, { 'User-Agent': settings.userAgent, ...matchHeaderRules(url, rules) })
+      probeOne(url, timeout, {
+        'User-Agent': settings.userAgent, ...matchHeaderRules(url, rules), ...liveHeadersFor(url)
+      })
     )
     for (let i = 0; i < todo.length; i++) {
       const o = outcomes[i]

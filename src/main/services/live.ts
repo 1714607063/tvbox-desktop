@@ -1,15 +1,17 @@
 import { readFile } from 'node:fs/promises'
-import type { LiveGroupEntry, LiveResult, LiveSourceStat, ParsedConfig } from '@shared/types'
+import type { LiveGroupEntry, LiveResult, LiveSource, LiveSourceStat, ParsedConfig } from '@shared/types'
 import { isHttpUrl } from '@shared/liveUrl'
 import { getSettings } from './settings'
-import { fetchText } from './http'
+import { decodeResponse, matchHeaderRules, request } from './http'
+import { liveHeaders, normalizeLives, splitLiveUrls, streamAddress } from './liveConfig'
 import { getParsed, listSources } from './sources'
+import { parseSubscriptionText } from './subscription'
 
 /**
  * 电视直播源的解析。
  *
- * 配置里的 lives 只有元信息（name / type / url / epg），真正的内容要另外拉一次。
- * 两种格式都要吃：
+ * 配置可以内嵌频道，也可以引用外部列表：
+ *   · JSON —— TVBox 的 groups[].channel、group/channels、lives 和旧版 redirect
  *   · m3u —— 标准的 #EXTM3U / #EXTINF:-1 tvg-name="..." group-title="...",显示名
  *   · txt —— 国内常见的「分组名,#genre#」开头，随后每行「频道名,地址」
  * type 字段只能当提示，实际以内容判断（配置写错了也能用）。
@@ -20,10 +22,32 @@ interface RawChannel {
   url: string
   group: string
   logo?: string
+  header?: Record<string, string>
 }
 
-/** 能直接当播放地址的写法（huya:// 与 douyin:// 是房间号，播放前才换成真地址） */
-const ADDRESS_RE = /^(https?|rtmp|rtsp|rtp|udp|file|huya|douyin):\/\//i
+/** 播放参数行作用于后面的一个频道，避免把来源头串到下一个站点。 */
+function parseHeaderLine(line: string): Record<string, string> | undefined {
+  const match = /^(?:#EXTVLCOPT:http-)?(ua|user-agent|referrer|referer|origin)=(.*)$/i.exec(line)
+  if (match) return liveHeaders({ [match[1]]: match[2] })
+  const json = /^(?:header=|#EXTHTTP:)(.*)$/i.exec(line)
+  if (json) return liveHeaders({ header: json[1] })
+  const kodi = /^#KODIPROP:inputstream\.adaptive\.(?:stream|common)_headers=(.*)$/i.exec(line)
+  if (kodi) return liveHeaders(Object.fromEntries(new URLSearchParams(kodi[1])))
+}
+
+function toChannels(
+  meta: Omit<RawChannel, 'url'>, raw: string, baseUrl?: string
+): RawChannel[] {
+  const out: RawChannel[] = []
+  for (const part of splitLiveUrls(raw)) {
+    const line = streamAddress(part, baseUrl)
+    if (!line) continue
+    const { header, ...channel } = meta
+    const merged = { ...header, ...line.header }
+    out.push({ ...channel, url: line.url, ...(Object.keys(merged).length ? { header: merged } : {}) })
+  }
+  return out
+}
 
 /**
  * 分组名归一。
@@ -53,91 +77,170 @@ function normalizeGroup(raw: string): string {
   return name
 }
 
-export function parseM3u(text: string): RawChannel[] {
+export function parseM3u(text: string, baseUrl?: string): RawChannel[] {
   const out: RawChannel[] = []
   let pending: { name: string; group: string; logo?: string } | null = null
+  let header: Record<string, string> = {}
 
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim()
     if (!line) continue
 
-    if (line.startsWith('#EXTINF')) {
+    if (/^#EXTINF:/i.test(line)) {
       // 属性段在冒号之后、第一个逗号之前；逗号之后的才是显示名
       const body = line.slice(line.indexOf(':') + 1)
-      const comma = body.lastIndexOf(',')
+      // 属性值里也可能有逗号（如带尺寸的台标 URL）。
+      const comma = body.replace(/"[^"]*"|'[^']*'/g, (s) => ' '.repeat(s.length)).indexOf(',')
       const attrs = comma >= 0 ? body.slice(0, comma) : body
       const label = comma >= 0 ? body.slice(comma + 1).trim() : ''
       const pick = (key: string): string => {
-        const m = attrs.match(new RegExp(`${key}="([^"]*)"`, 'i'))
-        return m ? m[1].trim() : ''
+        const m = attrs.match(new RegExp(`(?:^|\\s)${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s]+))`, 'i'))
+        return (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim()
       }
       const name = pick('tvg-name') || label
+      const logo = pick('tvg-logo')
+      const image = logo && URL.parse(logo, baseUrl)
       pending = {
         name,
         group: pick('group-title'),
-        logo: pick('tvg-logo') || undefined
+        logo: image && isHttpUrl(image.href) ? image.href : undefined
       }
+      Object.assign(header, liveHeaders({ ua: pick('http-user-agent'), referer: pick('http-referrer') }))
       continue
     }
 
+    const params = parseHeaderLine(line)
+    if (params) {
+      Object.assign(header, params)
+      continue
+    }
+    if (pending && /^#EXTGRP:/i.test(line)) pending.group = line.slice(8).trim()
     if (line.startsWith('#')) continue
 
     if (pending) {
-      out.push({
+      out.push(...toChannels({
         name: pending.name || line,
-        url: line,
         group: normalizeGroup(pending.group),
-        logo: pending.logo
-      })
+        logo: pending.logo,
+        header
+      }, line, baseUrl))
       pending = null
+      header = {}
     }
   }
   return out.filter((c) => c.url && c.name)
 }
 
-export function parseTxt(text: string): RawChannel[] {
+export function parseTxt(text: string, baseUrl?: string): RawChannel[] {
   const out: RawChannel[] = []
   let group = '其它'
+  let header: Record<string, string> = {}
 
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim()
     if (!line || line.startsWith('//')) continue
 
     // 「央视频道,#genre#」——#genre# 也可能写成 #genre 或 #类型#
-    if (/#genre#?/i.test(line)) {
-      group = normalizeGroup(line.split(',')[0])
+    if (/[,，]\s*#(?:genre|类型)#?/i.test(line)) {
+      group = normalizeGroup(line.split(/[,，]/)[0])
+      header = {}
+      continue
+    }
+    const params = parseHeaderLine(line)
+    if (params) {
+      Object.assign(header, params)
       continue
     }
     if (line.startsWith('#')) continue
 
-    const idx = line.indexOf(',')
+    const idx = line.search(/[,，]/)
     if (idx <= 0) continue
     const name = line.slice(0, idx).trim()
     const url = line.slice(idx + 1).trim()
-    // 有些 txt 会把一堆地址塞在同一行，用 # 分隔
-    if (!url) continue
-    if (ADDRESS_RE.test(url)) {
-      out.push({ name, url, group })
-      continue
-    }
-    for (const piece of url.split('#')) {
-      const one = piece.trim()
-      if (one) out.push({ name, url: one, group })
-    }
+    if (name && url) out.push(...toChannels({ name, group, header }, url, baseUrl))
+    header = {}
   }
   return out
 }
 
-/** 按内容判断格式：有 #EXTM3U / #EXTINF 就是 m3u，其余当 txt */
-export function parseLiveContent(text: string): RawChannel[] {
-  return /#EXTM3U|#EXTINF/i.test(text) ? parseM3u(text) : parseTxt(text)
+function inlineChannels(source: LiveSource): RawChannel[] {
+  const defaults = liveHeaders({ header: source.header })
+  return (source.channels ?? []).flatMap(({ name, urls, group, logo, header }) =>
+    urls.map((url) => ({
+      name, url, group: normalizeGroup(group), logo, header: { ...defaults, ...header }
+    }))
+  )
 }
 
-async function readSource(source: { url: string }, timeout: number): Promise<string> {
-  if (isHttpUrl(source.url)) return fetchText(source.url, { timeout })
-  // 本地文件：支持 file:/// 与 Windows 盘符路径
-  const path = source.url.replace(/^file:\/\/\/?/i, '')
-  return readFile(decodeURIComponent(path), 'utf8')
+function parsePlaylist(text: string, baseUrl?: string): { channels: RawChannel[]; links: LiveSource[] } {
+  const body = text.trim()
+  if (/^(?:base64:\/\/)?[\w+/=\s-]+$/.test(body)) {
+    const decoded = Buffer.from(body.replace(/^base64:\/\//i, ''), 'base64').toString('utf8')
+    if (/^\s*[[{]|#EXTM3U|#genre#|,https?:\/\//i.test(decoded)) text = decoded
+  }
+  if (/^\s*(?:[[{]|\/\*|\/\/)/.test(text) && !/#genre#|#EXTM3U/i.test(text)) {
+    const data = parseSubscriptionText(text) as { lives?: unknown }
+    // 有些 JSON 列表省略分组，直接给出 [{name,url}, ...]。
+    const flat = Array.isArray(data) && data.every((ch) => ch?.url || ch?.urls)
+    const list = normalizeLives(flat ? { group: '其它', channels: data } : data?.lives ?? data, { baseUrl })
+    return { channels: list.flatMap(inlineChannels), links: list.filter((l) => l.url) }
+  }
+  const m3u = /^\s*#EXT(?:M3U|INF)/im.test(text) && !/#genre#/i.test(text)
+  return { channels: m3u ? parseM3u(text, baseUrl) : parseTxt(text, baseUrl), links: [] }
+}
+
+export function parseLiveContent(text: string, baseUrl?: string): RawChannel[] {
+  return parsePlaylist(text, baseUrl).channels
+}
+
+/** 外部 JSON 可能引用另一份列表，只允许有限层 HTTP(S) 引用并用 URL 去环。 */
+async function readSource(source: LiveSource, timeout: number, config: ParsedConfig[]): Promise<RawChannel[]> {
+  const seen = new Set<string>()
+  const rules = config.flatMap((p) => p.headers)
+  const channels = inlineChannels(source)
+  const queue = [{ live: source, depth: 0 }]
+  const deadline = Date.now() + timeout * 2_000
+  let remaining = 16 * 1024 * 1024
+  let error: unknown
+  while (queue.length && seen.size < 24) {
+    const { live, depth } = queue.shift()!
+    if (!live.url || seen.has(live.url)) continue
+    seen.add(live.url)
+    try {
+      let text: string
+      let baseUrl: string | undefined
+      if (isHttpUrl(live.url)) {
+        const budget = Math.min(timeout, (deadline - Date.now()) / 1000)
+        if (budget <= 0 || remaining <= 0) {
+          error = new Error('直播源加载超时或内容过大')
+          break
+        }
+        const header = { ...matchHeaderRules(live.url, rules), ...live.header }
+        const res = await request(live.url, { timeout: budget, header, maxBytes: remaining })
+        remaining -= res.buffer.length
+        baseUrl = res.finalUrl
+        text = decodeResponse(res)
+      } else if (!depth) {
+        // normalizeLives 仅为用户显式导入的本地订阅保留本地列表路径。
+        text = await readFile(live.url, 'utf8')
+      } else continue
+      const defaults = liveHeaders({ header: live.header })
+      if (baseUrl && /^#EXT-X-(?:TARGETDURATION|STREAM-INF|MEDIA-SEQUENCE):/im.test(text)) {
+        // 实际返回的是 HLS 媒体或主播放清单，不能把其中的分片当作频道。
+        channels.push({ name: live.name, group: '其它', url: live.url, header: defaults })
+        continue
+      }
+      const parsed = parsePlaylist(text, baseUrl)
+      for (const ch of parsed.channels) channels.push({ ...ch, header: { ...defaults, ...ch.header } })
+      if (depth < 2) {
+        for (const child of parsed.links.slice(0, 24)) queue.push({ live: child, depth: depth + 1 })
+      }
+    } catch (err) {
+      error = err
+    }
+  }
+  if (error && !channels.length) throw error
+  return channels
 }
 
 /** 合并同一频道的多条线路：同名频道收成一张卡，卡上列出来自哪些源 */
@@ -180,15 +283,15 @@ function mergeChannels(raw: Array<RawChannel & { source: string }>): LiveGroupEn
 }
 
 /** 从所有启用配置源里收集 lives，并去重 */
-export function collectLiveSources(parsed: ParsedConfig[]): Array<{ name: string; url: string }> {
+export function collectLiveSources(parsed: ParsedConfig[]): LiveSource[] {
   const seen = new Set<string>()
-  const out: Array<{ name: string; url: string }> = []
+  const out: LiveSource[] = []
   for (const config of parsed) {
     for (const live of config.lives) {
       const url = (live.url ?? '').trim()
-      if (!url || seen.has(url)) continue
-      seen.add(url)
-      out.push({ name: live.name || url, url })
+      if (url ? seen.has(url) : !live.channels?.length) continue
+      if (url) seen.add(url)
+      out.push({ ...live, name: live.name || url, url })
     }
   }
   return out
@@ -210,12 +313,29 @@ danking直播,huya://10188
 const BUILTIN_SOURCE = { name: '内置自定义频道', url: 'builtin://custom' }
 
 let cache: { at: number; result: LiveResult } | null = null
+const streamHeaders = new Map<string, Record<string, string>>()
+
+function requestKey(url: string): string {
+  try {
+    const key = new URL(url)
+    key.hash = ''
+    return key.href
+  } catch { return url }
+}
+
+/** 只匹配订阅声明的播放 URL，不给同域名下的其它请求添加直播参数。 */
+export function liveHeadersFor(url: string): Record<string, string> {
+  if (!streamHeaders.size || !isHttpUrl(url)) return {}
+  return streamHeaders.get(requestKey(url)) ?? {}
+}
+
 const TTL = 10 * 60 * 1000
 /** 换一次配置源就 +1，用来认出「还在飞的那次加载」属于上一套源 */
 let generation = 0
 
 export function clearLiveCache(): void {
   cache = null
+  streamHeaders.clear()
   // 光清 cache 不够：很可能正好有一次 loadLive 还在飞，它跑完会把**上一个源**
   // 的结果写回 cache。表现成「同步完新订阅再进电视直播，看到的还是旧分组」，
   // 而且只在换源和首次加载撞上时才复现（自检第一次跑必挂就是这么来的）。
@@ -243,27 +363,41 @@ export async function loadLive(force = false): Promise<LiveResult> {
   for (const ch of builtin) all.push({ ...ch, source: BUILTIN_SOURCE.name })
   stats.push({ ...BUILTIN_SOURCE, channels: builtin.length })
 
-  await Promise.all(
-    sources.map(async (source) => {
+  // 多仓订阅可能有大量外链。限制同时发出的请求数，按配置顺序合并，优先采用前者。
+  const loaded: RawChannel[][] = new Array(sources.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < sources.length) {
+      const index = next++
+      const source = sources[index]
+      const stat: LiveSourceStat = { name: source.name, url: source.url, channels: 0 }
       try {
-        const text = await readSource(source, settings.timeout)
-        const channels = parseLiveContent(text)
-        if (!channels.length) {
-          stats.push({ ...source, channels: 0, error: '没有解析出任何频道，格式可能不兼容' })
-          return
-        }
-        for (const ch of channels) all.push({ ...ch, source: source.name })
-        stats.push({ ...source, channels: channels.length })
+        loaded[index] = await readSource(source, settings.timeout, parsed)
+        stat.channels = loaded[index].length
+        if (!stat.channels) stat.error = '没有解析出任何频道，格式可能不兼容'
       } catch (err) {
-        stats.push({ ...source, channels: 0, error: (err as Error).message })
+        stat.error = (err as Error).message
       }
-    })
-  )
+      stats[index + 1] = stat
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(sources.length, 8) }, worker))
+  loaded.forEach((channels, index) => {
+    for (const ch of channels) all.push({ ...ch, source: sources[index].name })
+  })
 
   const groups = mergeChannels(all)
   const result: LiveResult = { groups, total: all.length, sources: stats }
   // 期间换过配置源就说明这份结果已经过期了，别写回缓存 —— 照旧把本次结果
   // 返回给调用方（它要的就是当下这一次），但不让它污染下一次。
-  if (gen === generation) cache = { at: Date.now(), result }
+  if (gen === generation) {
+    cache = { at: Date.now(), result }
+    streamHeaders.clear()
+    for (const ch of all) {
+      if (!ch.header || !Object.keys(ch.header).length || !isHttpUrl(ch.url)) continue
+      const key = requestKey(ch.url)
+      if (!streamHeaders.has(key)) streamHeaders.set(key, ch.header)
+    }
+  }
   return result
 }

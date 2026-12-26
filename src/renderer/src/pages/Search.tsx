@@ -43,12 +43,10 @@ export function Search(): JSX.Element {
     void runSearch(wdParam)
   }, [wdParam, locationKey, usable.length, runSearch])
 
-  // 目录是懒加载的：第一次进没有关键词的页面时拉一次，之后复用
+  // 进入分类页或切换源时读取目录，缓存由主进程管理。空目录返回后不循环重试。
   useEffect(() => {
-    if (wdParam) return
-    if (categories.length || categoriesLoading) return
-    void loadCategories()
-  }, [wdParam, categories.length, categoriesLoading, loadCategories])
+    if (!wdParam) void loadCategories()
+  }, [wdParam, sites, loadCategories])
 
   // 从「搜索结果」切回「分类目录」时把上一次的搜索结果收掉
   const hadWd = useRef('')
@@ -174,7 +172,7 @@ export function Search(): JSX.Element {
         <EmptyState
           icon={<Icon name="screen-off" size={26} />}
           title="没有可用的影视源"
-          desc="先到「影视源」页启用几个苹果CMS或网页规则类型的站点。需要 Spider 的站点在桌面端无法运行，会自动跳过。"
+          desc="请到「影视源」页启用支持搜索的站点。JS 站点可在设置中按订阅开启。"
           actions={
             <Link className="btn btn-primary" to="/sites">
               前往影视源
@@ -361,7 +359,7 @@ function CategoryBar({
     return (
       <div className="cat-bar">
         <span className="text-3 fs-13">
-          没有读到分类目录。只有苹果CMS类型的站点支持分类浏览，可以先到「影视源」页测试一下站点。
+          没有读到分类目录。请到「影视源」页测试站点是否返回分类。
         </span>
       </div>
     )
