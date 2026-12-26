@@ -17,6 +17,7 @@ import type {
   Vod,
   VodDetail
 } from '@shared/types'
+import { speedRank } from '../../../shared/siteSpeed'
 import { isCommentary, normalizeName, scoreCandidate } from '@/utils/normalize'
 
 export interface Toast {
@@ -112,6 +113,21 @@ const emptyBrowse = (): BrowseSession => ({
   results: []
 })
 
+// 同速时栏目优先使用原站，因此既要比较站点顺序，也要比较并列关系。
+function homeOrder(sites: Site[], mode?: AppSettings['siteSort']): string {
+  const ranked = sites
+    .filter((s) => s.enabled && !s.unsupported)
+    .map((s) => ({ key: s.key, rank: speedRank(s, mode) }))
+    .sort((a, b) => a.rank - b.rank)
+  return JSON.stringify(ranked.map((s, i) => [s.key, s.rank === ranked[i - 1]?.rank]))
+}
+
+const staleHome = () => ({
+  home: [] as HomeSection[],
+  homeLoading: false,
+  homeLoaded: false
+})
+
 /** 同步订阅或启停站点时，目录和各标签的浏览结果同时作废。 */
 const staleCatalog = () => {
   browseCache.clear()
@@ -119,9 +135,7 @@ const staleCatalog = () => {
     categories: [],
     categoriesLoading: false,
     browse: emptyBrowse(),
-    /** 换了配置源 / 改了启用开关，首页内容位也得重拉（主进程那边缓存也清了） */
-    home: [] as HomeSection[],
-    homeLoaded: false
+    ...staleHome()
   }
 }
 
@@ -584,7 +598,11 @@ export const useApp = create<AppState>((set, get) => ({
 
   async updateSettings(patch) {
     const settings = await window.api.settings.set(patch)
-    set({ settings })
+    const { sites, settings: previous } = get()
+    const changed =
+      previous?.siteSort !== settings.siteSort &&
+      homeOrder(sites, previous?.siteSort) !== homeOrder(sites, settings.siteSort)
+    set({ settings, ...(changed ? staleHome() : {}) })
     applyTheme(settings)
   },
 
@@ -645,14 +663,16 @@ export const useApp = create<AppState>((set, get) => ({
       if (get().sites !== sites) return
 
       // 测试期间不移动条目，结束后统一更新耗时，并批量停用本次失败的源。
-      set({
-        sites: sites.map((site) => {
-          const r = results.get(site.key)
-          return r && !r.inconclusive ? { ...site, health: r.ok ? r.ms : -1, testStats: r.testStats } : site
-        })
+      const updated = sites.map((site) => {
+        const r = results.get(site.key)
+        return r && !r.inconclusive ? { ...site, health: r.ok ? r.ms : -1, testStats: r.testStats } : site
       })
       const offline = navigator.onLine === false
       const disable = (settings?.autoDisableSites ?? true) && !offline && failed.length > 0
+      // 批量停用本身会清空首页。只在测速确实改变请求顺序时额外失效一次。
+      const mode = get().settings?.siteSort
+      const changed = !disable && homeOrder(sites, mode) !== homeOrder(updated, mode)
+      set({ sites: updated, ...(changed ? staleHome() : {}) })
       if (disable) await get().setSitesEnabled(failed, false)
       const ok = [...results.values()].filter((r) => r.ok).length
       const unavailable = results.size - ok - inconclusive
@@ -908,12 +928,16 @@ export const useApp = create<AppState>((set, get) => ({
 
   async loadHome(force = false) {
     if (get().homeLoading) return
+    // 换源或排序变化时 staleHome 会替换首页数组，旧请求不能再写回。
+    const previous = get().home
     set({ homeLoading: true })
     try {
       const home = await window.api.home.sections(force)
+      if (get().home !== previous) return
       set({ home, homeLoading: false, homeLoaded: true })
       if (force) get().notify(`内容位已刷新（${home.length} 行）`, 'success')
     } catch (err) {
+      if (get().home !== previous) return
       set({ homeLoading: false, homeLoaded: true })
       get().notify(`首页内容位拉取失败：${(err as Error).message}`, 'danger')
     }

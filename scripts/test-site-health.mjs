@@ -59,7 +59,7 @@ const { testSite, getSite, getSites, setSitesEnabled, reset, replaceSource, read
 )
 const success = { code: 1, list: [{ vod_name: '测试' }] }
 
-test('XBPQ 未匹配和本地规则不支持保留上次成绩，批量测试只关闭网络失败的站点', async () => {
+test('XBPQ 未匹配、规则错误和网络失败都计为测试失败，批量自动关闭并保留成功均值', async () => {
   let initial = true
   reset(key => {
     if (initial) return success.list
@@ -68,26 +68,46 @@ test('XBPQ 未匹配和本地规则不支持保留上次成绩，批量测试只
     throw new Error('HTTP 503')
   })
   for (const site of getParsed('test').sites) site.protocol = 'xbpq'
-  assert.equal((await testSite('a')).ok, true)
+  const first = await testSite('a')
+  assert.equal(first.ok, true)
   initial = false
   const sites = await getSites()
-  const history = structuredClone(await readStore('sites'))
   let summary
   useApp.setState({ sites, settings: { autoDisableSites: true }, notify: text => { summary = text } })
   await useApp.getState().testSites(sites)
   const { sites: displayed, siteTestResults } = useApp.getState()
-  assert.equal(siteTestResults.get('a').inconclusive, true)
   assert.match(siteTestResults.get('a').message, /未匹配/)
-  assert.equal(siteTestResults.get('b').inconclusive, true)
   assert.equal(siteTestResults.get('b').message, 'XBPQ 搜索规则不支持')
-  assert.deepEqual(displayed.slice(0, 2), sites.slice(0, 2))
-  assert.deepEqual((await readStore('sites')).a, history.a)
-  assert.equal((await readStore('sites')).b, undefined)
-  assert.equal(displayed[2].enabled, false)
-  assert.equal(displayed[2].health, -1)
-  assert.equal(displayed[2].testStats.attempts, 1)
+  for (const site of displayed) {
+    assert.equal(siteTestResults.get(site.key).ok, false)
+    assert.ok(!siteTestResults.get(site.key).inconclusive)
+    assert.equal(site.enabled, false)
+    assert.equal(site.health, -1)
+    assert.equal(site.testStats.attempts, site.key === 'a' ? 2 : 1)
+  }
+  assert.equal(displayed[0].testStats.averageMs, first.ms)
   assert.deepEqual(await getSites(), displayed)
-  assert.match(summary, /不可用 1 个，未判定 2 个，已自动关闭 1 个/)
+  assert.match(summary, /不可用 3 个，已自动关闭 3 个/)
+})
+
+test('单站测试遵守自动关闭开关，成功或未执行搜索的站点保留启用状态', async () => {
+  reset(key => {
+    if (key === 'a') throw new XbpqRuleError('XBPQ 未找到搜索表单或可用的搜索建议')
+    return success.list
+  })
+  for (const site of getParsed('test').sites) Object.assign(site, { protocol: 'xbpq', searchable: site.key !== 'c' })
+  const sites = await getSites()
+  useApp.setState({ sites, settings: { autoDisableSites: false }, notify: () => {} })
+  await useApp.getState().testSites([sites[0]])
+  assert.equal((await getSite('a')).enabled, true)
+  assert.equal((await getSite('a')).health, -1)
+  useApp.setState({ settings: { autoDisableSites: true } })
+  await useApp.getState().testSites([useApp.getState().sites[0]])
+  assert.equal((await getSite('a')).enabled, false)
+  await useApp.getState().testSites(useApp.getState().sites.slice(1))
+  assert.equal((await getSite('b')).enabled, true)
+  assert.equal((await getSite('c')).enabled, true)
+  assert.equal((await getSite('c')).testStats, undefined)
 })
 
 test('XBPQ 不可搜索时跳过探测，保留手动停用状态', async () => {

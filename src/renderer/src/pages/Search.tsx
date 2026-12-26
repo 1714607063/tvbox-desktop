@@ -48,6 +48,15 @@ export function Search(): JSX.Element {
     if (!wdParam) void loadCategories()
   }, [wdParam, sites, loadCategories])
 
+  // 等目录分批返回完毕再按最终顺序选第一项，保留手动选择和主动清空的结果。
+  const clearedBrowse = useRef<typeof browse | null>(null)
+  useEffect(() => {
+    if (wdParam || !usable.length || categoriesLoading || !categories.length) return
+    const current = useApp.getState()
+    if (current.categoriesLoading || current.browse.bucket || current.browse === clearedBrowse.current) return
+    void browseCategory(categories[0].name)
+  }, [wdParam, usable.length, categories, categoriesLoading, browseCategory])
+
   // 从「搜索结果」切回「分类目录」时把上一次的搜索结果收掉
   const hadWd = useRef('')
   useEffect(() => {
@@ -84,6 +93,7 @@ export function Search(): JSX.Element {
     lastRun.current = ''
     clearSearch()
     clearBrowse()
+    clearedBrowse.current = useApp.getState().browse
     setParams({}, { replace: true })
   }
 

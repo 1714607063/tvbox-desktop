@@ -1,4 +1,5 @@
 import type { AppSettings } from '@shared/types'
+import { DEFAULT_REQUEST_TIMEOUT_SECONDS } from '@shared/settings'
 import { DEFAULT_UA } from './http'
 import { readStore, writeStore } from './store'
 
@@ -6,7 +7,7 @@ const NAME = 'settings'
 
 export const DEFAULT_SETTINGS: AppSettings = {
   concurrency: 8,
-  timeout: 20,
+  timeout: DEFAULT_REQUEST_TIMEOUT_SECONDS,
   userAgent: DEFAULT_UA,
   accent: '#2563EB',
   density: 'compact',

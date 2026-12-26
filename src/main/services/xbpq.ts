@@ -28,6 +28,41 @@ function httpUrl(value: string, base?: string): string {
   return url && /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : ''
 }
 
+function parseRules(text: string): Rules {
+  let raw: unknown
+  try { raw = parseSubscriptionText(text) } catch {
+    throw new XbpqRuleError('XBPQ 规则解析失败，请检查 ext 是否为 JSON 规则')
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new XbpqRuleError('XBPQ 规则应为对象')
+  return raw as Rules
+}
+
+function ruleHome(rules: Rules, base?: string): string {
+  const category = httpUrl(get(rules, '分类url', '分类URL'))
+  // 分类地址可能带有模板和分页字段。自动发现只使用站点域名，不能把托管规则的仓库当作影视站。
+  return httpUrl(get(rules, '主页url', '主页URL', '主页'), base)
+    || (category ? new URL(category).origin + '/' : '')
+}
+
+function displayAddress(home: string, search = '', base?: string): string {
+  // 不展示请求参数、搜索模板或 POST 正文。
+  const url = URL.parse(home || httpUrl(search.split(/;post;/i, 1)[0], base))
+  return url ? url.origin + (home ? url.pathname : '/') : ''
+}
+
+/** 列表加载时不发请求。远程规则先显示规则文件地址，测试时再从规则中取站点地址。 */
+export function xbpqAddress(ext: string): string {
+  const text = ext.trim()
+  if (!text.startsWith('{')) return displayAddress(httpUrl(text))
+  if (Buffer.byteLength(text) > MAX_RULE_BYTES) return ''
+  try {
+    const rules = parseRules(text)
+    return displayAddress(ruleHome(rules), get(rules, '搜索url', '搜索URL', '搜索地址'))
+  } catch {
+    return ''
+  }
+}
+
 function plain(value: string): string {
   return value.replace(/<[^<>]*>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ')
     .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim()
@@ -81,16 +116,8 @@ async function context(site: Site) {
   } else if (!text.startsWith('{') || Buffer.byteLength(text) > MAX_RULE_BYTES) {
     throw new XbpqRuleError('XBPQ 需要内嵌 JSON 规则或 HTTP(S) 规则地址')
   }
-  let raw: unknown
-  try { raw = parseSubscriptionText(text) } catch {
-    throw new XbpqRuleError('XBPQ 规则解析失败，请检查 ext 是否为 JSON 规则')
-  }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new XbpqRuleError('XBPQ 规则应为对象')
-  const rules = raw as Rules
-  const category = httpUrl(get(rules, '分类url', '分类URL'))
-  // 分类地址可能带有模板和分页字段。自动发现只使用站点域名，不能把托管规则的仓库当作影视站。
-  const home = httpUrl(get(rules, '主页url', '主页URL', '主页'), base || undefined)
-    || (category ? new URL(category).origin + '/' : '')
+  const rules = parseRules(text)
+  const home = ruleHome(rules, base || undefined)
   const page = async (target: string, body?: string, stage = '请求搜索页') => {
     const url = httpUrl(target, home || base || undefined)
     if (!url) throw new XbpqRuleError('XBPQ 缺少有效的 HTTP(S) 页面地址，请检查主页及链接规则')
@@ -102,7 +129,7 @@ async function context(site: Site) {
     })
     return { url: res.finalUrl, html: decodeResponse(res, get(rules, '编码', '网页编码')) }
   }
-  return { rules, page, home }
+  return { rules, page, home, base }
 }
 
 /** 字面量取值，不把订阅中的字符串作为正则或脚本执行。 */
@@ -331,9 +358,10 @@ function searchResults(site: Site, rules: Rules, response: Page, wd: string, lim
   return detailCards(site, { html: section, url }, wd, limit)
 }
 
-export async function searchXbpq(site: Site, wd: string, limit: number): Promise<Vod[]> {
-  const { rules, page, home } = await context(site)
+export async function searchXbpq(site: Site, wd: string, limit: number, onAddress?: (url: string) => void): Promise<Vod[]> {
+  const { rules, page, home, base } = await context(site)
   const template = get(rules, '搜索url', '搜索URL', '搜索地址')
+  onAddress?.(displayAddress(home, template, base || undefined))
   const extract = (response: Page) => searchResults(site, rules, response, wd, limit)
   if (template) return extract(await page(...searchRequest(template, wd)))
   if (!home) throw new XbpqRuleError('XBPQ 无搜索地址，需提供主页url 或分类url 以查找搜索入口')

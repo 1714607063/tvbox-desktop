@@ -4,14 +4,27 @@ import { Icon } from './icons'
 
 interface UpdateState {
   checking: boolean
+  installing?: boolean
   info?: UpdateInfo
   progress?: number
+  bytesPerSecond?: number
+  route?: string
   downloaded?: UpdateAsset['kind']
   error?: string
 }
 
 // 切换页面时保留本次检查结果和下载进度。
 const useUpdate = create<UpdateState>(() => ({ checking: false }))
+
+function reportProgress(progress: number, bytesPerSecond?: number, route?: string): void {
+  useUpdate.setState({ progress, bytesPerSecond, route })
+}
+
+function formatSpeed(bytesPerSecond?: number): string {
+  if (bytesPerSecond === undefined || !Number.isFinite(bytesPerSecond) || bytesPerSecond < 0) return ''
+  const kb = bytesPerSecond / 1024
+  return kb >= 1024 ? ` · ${(kb / 1024).toFixed(1)} MB/s` : ` · ${kb.toFixed(kb < 10 ? 1 : 0)} KB/s`
+}
 
 function showError(err: unknown): void {
   const message = String(err).replace(/^.*?Error invoking remote method '[^']+': /, '').replace(/^\w*Error: /, '')
@@ -24,10 +37,14 @@ function showError(err: unknown): void {
 }
 
 async function check(): Promise<void> {
+  const state = useUpdate.getState()
+  if (state.checking || state.installing || state.progress !== undefined) return
   useUpdate.setState({ checking: true, info: undefined, downloaded: undefined, error: undefined })
   try {
     if (!window.api.update) throw new Error('请重启应用后再检查更新')
-    useUpdate.setState({ info: await window.api.update.check() })
+    const info = await window.api.update.check()
+    useUpdate.setState({ info, checking: false })
+    if (info.available) await install(info.latestVersion)
   } catch (err) {
     showError(err)
   } finally {
@@ -35,21 +52,35 @@ async function check(): Promise<void> {
   }
 }
 
-async function download(version: string, kind: UpdateAsset['kind']): Promise<void> {
-  useUpdate.setState({ progress: 0, error: undefined })
+async function install(version: string): Promise<void> {
+  if (useUpdate.getState().installing) return
+  useUpdate.setState({ installing: true, error: undefined, bytesPerSecond: undefined, route: undefined })
   try {
-    const done = await window.api.update.download(version, kind, (progress) => useUpdate.setState({ progress }))
+    const started = await window.api.update.install(version, reportProgress)
+    if (started) return // 主进程已将更新交给安装程序，正在退出
+  } catch (err) {
+    if (useUpdate.getState().downloaded === 'exe') useUpdate.setState({ downloaded: undefined })
+    showError(err)
+  }
+  useUpdate.setState({ installing: false, progress: undefined, bytesPerSecond: undefined, route: undefined })
+}
+
+async function download(version: string, kind: UpdateAsset['kind']): Promise<void> {
+  useUpdate.setState({ progress: 0, error: undefined, bytesPerSecond: undefined, route: '测速中' })
+  try {
+    const done = await window.api.update.download(version, kind, reportProgress)
     if (done) useUpdate.setState({ downloaded: kind })
   } catch (err) {
     showError(err)
   } finally {
-    useUpdate.setState({ progress: undefined })
+    useUpdate.setState({ progress: undefined, bytesPerSecond: undefined, route: undefined })
   }
 }
 
 export function AppVersion({ version }: { version?: string }): JSX.Element {
-  const { checking, info, progress, downloaded, error } = useUpdate()
+  const { checking, info, progress, bytesPerSecond, route, downloaded, error, installing } = useUpdate()
   const downloading = progress !== undefined
+  const hasInstaller = info?.assets.some(asset => asset.kind === 'exe')
   const releaseUrl = info?.releaseUrl ?? `${RELEASES_URL}/latest`
 
   return (
@@ -58,7 +89,7 @@ export function AppVersion({ version }: { version?: string }): JSX.Element {
       <div className="kv-value vstack">
         <div className="hstack update-actions" aria-live="polite">
           <span className="mono">v{version ?? '—'}</span>
-          <button className="btn btn-sm" disabled={checking || downloading} onClick={check}>
+          <button className="btn btn-sm" disabled={checking || downloading || installing} onClick={check}>
             {checking ? <span className="spin" /> : <Icon name="refresh" size={13} />}
             {checking ? '正在检查…' : '检查更新'}
           </button>
@@ -70,12 +101,25 @@ export function AppVersion({ version }: { version?: string }): JSX.Element {
           {info?.available && (
             <>
               <span className="tag tag-success">发现新版 v{info.latestVersion}</span>
-              {downloading ? (
+              {installing && (progress === undefined || progress === 100) ? (
+                <span className="fs-12">{progress === 100 ? '正在校验安装包并准备安装…' : '等待确认…'}</span>
+              ) : downloading ? (
                 <>
-                  <span className="fs-12">正在下载 {progress}%</span>
+                  <span className="fs-12">
+                    {route === '测速中' ? '正在测速…' : <>正在下载 {progress}%{formatSpeed(bytesPerSecond)}{route === 'GitHub 官方' && ' · GitHub 官方'}</>}
+                  </span>
                   <button className="btn btn-sm" onClick={() => window.api.update.cancel().catch(showError)}>取消下载</button>
                 </>
-              ) : downloaded ? (
+              ) : hasInstaller ? (
+                <button className="btn btn-sm btn-primary" onClick={() => void install(info.latestVersion)}>
+                  <Icon name="download" size={13} />立即更新
+                </button>
+              ) : (
+                <span className="fs-12 text-2">
+                  {info.packageVersion ? `发布包为 v${info.packageVersion}，版本不匹配，暂不能更新` : '暂无可校验的新版 EXE 安装包'}
+                </span>
+              )}
+              {!installing && !downloading && (downloaded ? (
                 <>
                   <span className="fs-12">已下载并通过校验</span>
                   <button className="btn btn-sm" onClick={() => window.api.update.reveal().catch(showError)}>
@@ -83,24 +127,25 @@ export function AppVersion({ version }: { version?: string }): JSX.Element {
                   </button>
                 </>
               ) : info.assets.map((asset) => (
-                <button key={asset.kind} className="btn btn-sm btn-primary" onClick={() => download(info.latestVersion, asset.kind)}>
-                  <Icon name="download" size={13} />
-                  {asset.kind === 'exe' ? '下载安装包' : '下载免安装版'} · {Math.ceil(asset.size / 1024 / 1024)} MB
+                <button key={asset.kind} className="btn btn-sm" onClick={() => download(info.latestVersion, asset.kind)}>
+                  {asset.kind === 'exe' ? '仅下载安装包' : '仅下载免安装版'}
                 </button>
-              ))}
+              )))}
             </>
           )}
           {(info?.available || error) && (
             <button className="btn btn-sm btn-ghost" onClick={() => window.api.openExternal(releaseUrl).catch(showError)}>
-              {info?.available && !info.assets.length ? '前往发布页下载' : '查看发布页'} <Icon name="external" size={13} />
+              查看发布页 <Icon name="external" size={13} />
             </button>
           )}
         </div>
         {error && <div role="alert" className="fs-12" style={{ color: 'var(--danger)' }}>{error}</div>}
-        {info?.available && (
+        {info?.available && !!info.assets.length && (
           <div className="hstack update-actions fs-12 text-2">
             <span>
-              更新前请退出应用，备份 data 目录。{downloaded === 'exe' ? '备份后再运行安装包。' : '免安装版请解压到新目录。'}
+              {downloaded === 'exe' ? '点击「立即更新」即可校验并运行已下载的 EXE 安装包。'
+                : downloaded === 'zip' ? '手动解压前请退出应用并备份 data 目录。'
+                : hasInstaller ? '确认更新后将下载并校验 EXE 安装包，安装时应用会退出。' : '免安装版 ZIP 仅供手动下载和解压。'}
             </span>
             <button className="btn btn-sm btn-ghost" onClick={() => window.api.update.openData().catch(showError)}>
               <Icon name="folder" size={13} />打开数据目录

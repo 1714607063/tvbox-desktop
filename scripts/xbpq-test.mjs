@@ -19,7 +19,7 @@ const { outputFiles } = await build({
   },
   footer: { js: '//# sourceURL=xbpq-test.bundle.mjs' }
 })
-const { parseConfig, searchXbpq, detailXbpq, XbpqRuleError } = await import(
+const { parseConfig, searchXbpq, detailXbpq, XbpqRuleError, xbpqAddress } = await import(
   'data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64')
 )
 
@@ -53,6 +53,7 @@ const server = createServer(async (req, res) => {
   for await (const chunk of req) body += chunk
   calls.push({ url, method: req.method, headers: req.headers, body })
   if (url.pathname === '/ext.json') return res.end('// JSON5\n' + JSON.stringify(rules).replace(/}$/, ',}'))
+  if (url.pathname === '/unavailable.json') return res.end(JSON.stringify({ 主页url: '/missing?token=hidden' }))
   if (url.pathname === '/vod/search') return res.end(searchPage)
   if (url.pathname === '/') return res.end([
     '<form action="/account"><input name="q"><input type="password"></form>',
@@ -97,7 +98,19 @@ try {
   }, { sourceId: 'test', sourceName: 'test' }).sites[0]
   assert.equal(site.protocol, 'xbpq')
   assert.equal(site.unsupported, undefined)
-  const hits = await searchXbpq(site, '测试 + &', 5)
+  assert.equal(site.api, 'csp_XBPQ')
+  assert.equal(site.displayUrl, base + '/ext.json')
+  assert.equal(xbpqAddress(base + '/ext.json?token=hidden'), base + '/ext.json')
+  assert.equal(xbpqAddress("{主页URL: 'https://video.invalid/home', 搜索url: '/search?wd={wd}',}"), 'https://video.invalid/home')
+  assert.equal(xbpqAddress('{"分类url":"https://category.invalid/show/{cateId}"}'), 'https://category.invalid/')
+  assert.equal(xbpqAddress('{"搜索地址":"https://search.invalid/find;post;wd={wd}"}'), 'https://search.invalid/')
+  assert.equal(xbpqAddress('{"主页":"https://user:password@video.invalid/"}'), '')
+  assert.equal(xbpqAddress('{invalid'), '')
+  assert.equal(calls.length, 0)
+  let address
+  const hits = await searchXbpq(site, '测试 + &', 5, url => { address = url })
+  assert.equal(address, base + '/')
+  assert.equal(calls.length, 2)
   assert.equal(calls[1].url.searchParams.get('wd'), '测试 + &')
   assert.equal(calls[1].url.searchParams.get('pg'), '1')
   assert.equal(calls[1].headers['x-test'], 'xbpq')
@@ -161,6 +174,9 @@ try {
   await assert.rejects(searchXbpq({ ...site, ext: base + '/empty-rule' }, '不发送给规则仓库', 1), XbpqRuleError)
   assert.equal(calls.length, count + 1)
   await assert.rejects(searchXbpq({ ...site, ext: base + '/missing' }, 'a', 1), /下载规则失败.*HTTP 404/)
+  await assert.rejects(searchXbpq({ ...site, ext: base + '/unavailable.json' }, 'a', 1,
+    url => { address = url }), /请求主页失败.*HTTP 404/)
+  assert.equal(address, base + '/missing')
   await assert.rejects(searchXbpq(source({ 主页url: base + '/missing' }), 'a', 1), /请求主页失败.*HTTP 404/)
   await assert.rejects(searchXbpq(source({ 搜索url: base + '/missing?wd={wd}' }), 'a', 1), /请求搜索页失败.*HTTP 404/)
   await assert.rejects(searchXbpq(source({ 搜索url: base + '/reset?wd={wd}' }), 'a', 1), /请求搜索页失败.*连接中断/)

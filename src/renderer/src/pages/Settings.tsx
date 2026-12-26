@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { NavLink } from 'react-router-dom'
 import type { AppSettings, ConfigSource, ParseInfo, ParseTestResult, PlayerInfo } from '@shared/types'
+import { DEFAULT_REQUEST_TIMEOUT_SECONDS } from '@shared/settings'
 import { useApp } from '@/store/useApp'
 import { AppVersion } from '@/components/AppVersion'
 import { Switch } from '@/components/Switch'
@@ -454,7 +455,12 @@ function ParseSettingsSection(): JSX.Element {
         </div>
 
         {list.length ? (
-          <div className="list">
+          <details className="parse-list">
+            <summary className="hstack fs-13">
+              <Icon name="chevron-right" size={14} />
+              接口列表
+              <span className="text-3 fs-12">{list.length} 条</span>
+            </summary>
             {list.map((item) => {
               const r = results[item.url]
               const scope = item.flags.length ? `只解析 ${item.flags.join(' / ')}` : '通配所有线路'
@@ -500,7 +506,7 @@ function ParseSettingsSection(): JSX.Element {
                 </div>
               )
             })}
-          </div>
+          </details>
         ) : (
           <div className="fs-13 text-3">
             还没解析接口。你的 TVBox 订阅里如果有 <span className="mono">parses</span> 字段，
@@ -592,11 +598,12 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
         <div className="section-title">通用</div>
         <div className="section-more">{dirty ? '有未保存的修改' : '已保存'}</div>
       </div>
-      <div className="panel">
-        <div className="form-row">
+      <div className="panel general-settings">
+        <div className="general-preferences">
           <div className="field">
-            <label>聚合搜索并发数</label>
+            <label htmlFor="general-concurrency">聚合搜索并发数</label>
             <input
+              id="general-concurrency"
               className="input"
               type="number"
               min={1}
@@ -607,20 +614,22 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
             <div className="field-hint">同时请求的站点数量，过大可能被部分站点限流（1–32）</div>
           </div>
           <div className="field">
-            <label>请求超时（秒）</label>
+            <label htmlFor="general-timeout">请求超时（秒）</label>
             <input
+              id="general-timeout"
               className="input"
               type="number"
               min={3}
               max={120}
               value={draft.timeout}
-              onChange={(e) => setDraft({ ...draft, timeout: clampInt(e.target.value, 3, 120, 20) })}
+              onChange={(e) => setDraft({ ...draft, timeout: clampInt(e.target.value, 3, 120, DEFAULT_REQUEST_TIMEOUT_SECONDS) })}
             />
             <div className="field-hint">单个站点搜索与详情请求的最长等待时间</div>
           </div>
           <div className="field">
-            <label>界面密度</label>
+            <label htmlFor="general-density">界面密度</label>
             <select
+              id="general-density"
               className="input"
               value={draft.density}
               onChange={(e) => setDraft({ ...draft, density: e.target.value as AppSettings['density'] })}
@@ -629,10 +638,11 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
               <option value="comfortable">宽松</option>
             </select>
           </div>
-          <div className="field" style={{ flex: '0 0 140px' }}>
-            <label>强调色</label>
+          <div className="field">
+            <label htmlFor="general-accent">强调色</label>
             <div className="hstack">
               <input
+                id="general-accent"
                 className="input"
                 type="color"
                 style={{ width: 48, padding: 2 }}
@@ -642,10 +652,11 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
               <span className="mono fs-12">{draft.accent}</span>
             </div>
           </div>
-          <div className="field" style={{ flex: '1 1 260px' }}>
+          <div className="field general-filter">
             <label>搜索结果过滤解说</label>
-            <div className="hstack" style={{ paddingTop: 6, gap: 10 }}>
+            <div className="hstack">
               <Switch
+                title="搜索结果过滤解说"
                 checked={draft.filterCommentary}
                 onChange={(next) => setDraft({ ...draft, filterCommentary: next })}
               />
@@ -655,40 +666,56 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
             </div>
             <div className="field-hint">采集站常把「XX解说」「一口气看完」和正片放一起，默认挡掉</div>
           </div>
-        </div>
-
-        <div className="field" style={{ marginTop: 8 }}>
-          <label>User-Agent</label>
-          <input
-            className="input"
-            value={draft.userAgent}
-            onChange={(e) => setDraft({ ...draft, userAgent: e.target.value })}
-          />
-          <div className="field-hint">部分站点会校验 UA，异常时可以先恢复默认</div>
-        </div>
-
-        <div className="divider" />
-
-        <div className="field">
-          <label>外部播放器命令</label>
-          <input
-            className="input"
-            placeholder="留空则自动探测 PotPlayer / mpv / VLC"
-            value={draft.externalPlayer.command}
-            onChange={(e) =>
-              setDraft({ ...draft, externalPlayer: { ...draft.externalPlayer, command: e.target.value } })
-            }
-          />
-          <div className="field-hint">
-            参数模板用 <span className="mono">{'{url}'}</span> 代表播放地址，多个参数用空格分隔，例如{' '}
-            <span className="mono">--fullscreen {'{url}'}</span>
+          <div className="field general-user-agent">
+            <label htmlFor="general-user-agent">User-Agent</label>
+            <input
+              id="general-user-agent"
+              className="input"
+              value={draft.userAgent}
+              onChange={(e) => setDraft({ ...draft, userAgent: e.target.value })}
+            />
+            <div className="field-hint">部分站点会校验 UA，异常时可以先恢复默认</div>
           </div>
         </div>
 
-        <div className="field">
-          <label>本机播放器</label>
+        <div className="general-player">
+          <div className="field">
+            <label htmlFor="general-command">外部播放器命令</label>
+            <input
+              id="general-command"
+              className="input"
+              placeholder="留空则自动探测 PotPlayer / mpv / VLC"
+              value={draft.externalPlayer.command}
+              onChange={(e) =>
+                setDraft({ ...draft, externalPlayer: { ...draft.externalPlayer, command: e.target.value } })
+              }
+            />
+            <div className="field-hint">留空时按 PotPlayer → mpv → VLC 的顺序自动找</div>
+          </div>
+          <div className="field">
+            <label htmlFor="general-args">参数模板</label>
+            <input
+              id="general-args"
+              className="input mono"
+              value={(draft.externalPlayer.args ?? []).join(' ')}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  externalPlayer: { ...draft.externalPlayer, args: e.target.value.split(/\s+/).filter(Boolean) }
+                })
+              }
+            />
+            <div className="field-hint">
+              用 <span className="mono">{'{url}'}</span> 代表播放地址，多个参数用空格分隔，例如{' '}
+              <span className="mono nowrap">--fullscreen {'{url}'}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="field general-detect">
+          <label htmlFor="general-detect">本机播放器</label>
           <div className="hstack">
-            <button type="button" className="btn btn-sm" disabled={detecting} onClick={() => void detect()}>
+            <button id="general-detect" type="button" className="btn btn-sm" disabled={detecting} onClick={() => void detect()}>
               {detecting ? <span className="spin" /> : <Icon name="search" size={14} />} 检测本机播放器
             </button>
             {players ? (
@@ -700,9 +727,7 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
                   的常见安装路径，也问过 .mkv / .mp4 的默认打开方式），装在别处的话请直接填上面的路径
                 </span>
               )
-            ) : (
-              <span className="fs-12 text-3">留空时按 PotPlayer → mpv → VLC 的顺序自动找</span>
-            )}
+            ) : null}
           </div>
         </div>
         {players?.length ? (
@@ -741,21 +766,7 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
           </div>
         ) : null}
 
-        <div className="field" style={{ maxWidth: 420 }}>
-          <label>参数模板</label>
-          <input
-            className="input mono"
-            value={(draft.externalPlayer.args ?? []).join(' ')}
-            onChange={(e) =>
-              setDraft({
-                ...draft,
-                externalPlayer: { ...draft.externalPlayer, args: e.target.value.split(/\s+/).filter(Boolean) }
-              })
-            }
-          />
-        </div>
-
-        <div className="hstack" style={{ marginTop: 14 }}>
+        <div className="hstack general-actions">
           <button
             type="button"
             className="btn btn-primary"

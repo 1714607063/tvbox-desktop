@@ -1,6 +1,6 @@
 {
   "name": "tvbox-desktop",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "TVBox Desktop - 纯白极简的 Windows 影视聚合客户端",
   "main": "./out/main/index.js",
   "license": "MIT",
@@ -9,6 +9,7 @@
     "dev": "electron-vite dev",
     "dev:debug": "electron-vite dev -- --remote-debugging-port=9222",
     "selftest": "node scripts/selftest.mjs",
+    "test:update": "node scripts/test-app-update.mjs && node scripts/test-update-download.mjs && node scripts/test-update-proxy.mjs && node scripts/test-store-flush.mjs && node scripts/test-update-flow.mjs && node scripts/test-update-installer.mjs",
     "test:android": "node scripts/subscription-test.mjs && node scripts/android-test.mjs && node scripts/js-http-test.mjs && node scripts/live-test.mjs && node scripts/xbpq-test.mjs",
     "preview": "electron-vite preview",
     "build": "electron-vite build",

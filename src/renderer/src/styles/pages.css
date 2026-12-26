@@ -330,6 +330,109 @@
   margin-top: 0;
 }
 
+.parse-list > summary {
+  padding: 9px var(--gap-l);
+  background: var(--bg-2);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  list-style: none;
+}
+
+.parse-list > summary:hover {
+  color: var(--accent);
+}
+
+.parse-list[open] > summary > svg {
+  transform: rotate(90deg);
+}
+
+.general-settings {
+  container-type: inline-size;
+}
+
+.general-preferences,
+.general-player {
+  display: grid;
+  align-items: start;
+  gap: var(--gap-l) var(--gap-xl);
+  padding: var(--gap-l) var(--gap-xl);
+}
+
+.general-preferences {
+  grid-template-columns: 1fr 1fr minmax(192px, 0.9fr) 124px 1.25fr;
+}
+
+.general-settings .field {
+  min-width: 0;
+}
+
+.general-preferences .field-hint {
+  text-wrap: balance;
+}
+
+.general-filter .hstack {
+  min-height: 32px;
+  gap: 10px;
+}
+
+.general-user-agent {
+  grid-column: 1 / -1;
+}
+
+.general-player {
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--border);
+}
+
+.general-settings .general-detect {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--gap);
+  padding: 0 var(--gap-xl) var(--gap-l);
+}
+
+.general-detect > label {
+  flex-shrink: 0;
+}
+
+.general-detect .hstack {
+  flex-wrap: wrap;
+}
+
+.general-settings .list-row {
+  padding-inline: var(--gap-xl);
+}
+
+.general-settings .general-actions {
+  border-top: 1px solid var(--border);
+  padding: var(--gap) var(--gap-xl);
+  gap: var(--gap);
+}
+
+@container (max-width: 980px) {
+  .general-preferences {
+    grid-template-columns: 1fr 1fr minmax(192px, 1fr) 124px;
+  }
+
+  .general-settings .general-filter {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--gap);
+  }
+}
+
+@container (max-width: 780px) {
+  .general-preferences {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .general-player {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .form-row {
   display: flex;
   flex-wrap: wrap;
@@ -961,6 +1064,9 @@
 .source-item {
   display: flex;
   align-items: center;
+  text-align: left;
+  line-height: inherit;
+  cursor: pointer;
   gap: var(--gap-s);
   padding: 10px 12px;
   border: 1px solid var(--border);

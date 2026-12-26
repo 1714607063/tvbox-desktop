@@ -1,4 +1,4 @@
-import type { Line } from '@shared/types'
+import type { Episode, Line } from '@shared/types'
 
 /** 看起来像视频直链的地址；不是直链的大概率得走解析接口（M4）或外部播放器 */
 export function isDirectMedia(url: string): boolean {
@@ -21,4 +21,29 @@ export function pickPlayableLine(lines: Line[]): number {
   if (!lines.length) return 0
   const index = lines.findIndex((l) => l.episodes.length > 0 && isDirectMedia(l.episodes[0].url))
   return index >= 0 ? index : 0
+}
+
+// 不同片源可能使用「第02集」「2」「EP02」等写法，也可能倒序列集。
+function episodeNumber(name: string): number | undefined {
+  const match = /^(?:第|EP)?\s*(\d+)\s*(?:集|话|期)?$/i.exec(name.trim())
+  return match ? Number(match[1]) : undefined
+}
+
+/** 换源时先匹配当前集，再按位置兼容没有集号的片源。同等条件优先直链。 */
+export function pickSourceEpisode(lines: Line[], current: Episode) {
+  const number = episodeNumber(current.name)
+  const candidates = lines.map((line, lineIndex) => {
+    const match = line.episodes.findIndex((ep) =>
+      ep.name === current.name || (number !== undefined && episodeNumber(ep.name) === number)
+    )
+    const epIndex = match >= 0 ? match : current.index
+    const episode = line.episodes[epIndex]
+    if (!episode?.url) return
+    if (match < 0 && number !== undefined && episodeNumber(episode.name) !== undefined) return
+    return { lineIndex, epIndex, matched: match >= 0, direct: isDirectMedia(episode.url) }
+  }).filter((item) => item !== undefined)
+  return candidates.find((item) => item.matched && item.direct)
+    ?? candidates.find((item) => item.matched)
+    ?? candidates.find((item) => item.direct)
+    ?? candidates[0]
 }

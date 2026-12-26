@@ -92,14 +92,10 @@ const PUBLIC_CMS: SourcePreset = {
         url: 'https://live.zbds.top/tv/iptv4.txt'
       }
     ],
-    // 首页内容位。写在这里的行优先于「每个源一条最近更新」的默认行为，
-    // 让首启就有几行带分类的内容，而不是五条一模一样的「最近更新」。
-    // typeId 用的是苹果CMS v10 的默认分类 id（6=动作片、13=国产剧、42=日本动漫），
-    // 这五条都在真实源上逐条验证过 20 条有内容。
+    // 首页按配置顺序展示，typeId 对应原站的分类编号。
     tvboxDesktop: {
       home: {
         sections: [
-          { title: '电影 · 最近更新', site: 'dyttzy' },
           { title: '电影 · 动作片', site: 'ffzy', typeId: 6 },
           { title: '电视剧 · 国产剧', site: 'lzi', typeId: 13 },
           { title: '动漫 · 日本', site: 'guangsu', typeId: 42 },

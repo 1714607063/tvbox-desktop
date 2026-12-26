@@ -23,7 +23,7 @@ await build({
 await build({
   ...options,
   stdin: {
-    contents: ['config', 'sources', 'sites', 'search', 'detail', 'parse', 'home', 'category', 'playbackHeaders']
+    contents: ['config', 'settings', 'sources', 'sites', 'search', 'detail', 'parse', 'home', 'category', 'playbackHeaders']
       .map(name => 'export * from "./' + name + '"').join('\n'),
     resolveDir: join(root, 'src/main/services')
   },
@@ -126,6 +126,18 @@ config = {
 }
 const source = await api.addSource({name:'安卓测试', url: origin + '/config'})
 const synced = await api.syncSource(source.id)
+test('通用请求默认 10 秒，已同步站点跟随通用设置并保留单独指定的超时', async () => {
+  assert.equal((await api.getSettings()).timeout, 10)
+  assert.equal((await api.getSite('json')).timeout, 10)
+  try {
+    await api.saveSettings({ timeout: 20 })
+    assert.equal((await api.getSite('json')).timeout, 20)
+    assert.equal((await api.getSite('loop')).timeout, 1)
+  } finally {
+    await api.saveSettings({ timeout: 10 })
+  }
+})
+
 test('区分安卓类型与旧版桌面类型，缓存和配置不能擅自授权 JS', async () => {
   assert.equal(synced.error, undefined)
   assert.equal(synced.supportedCount, 4)

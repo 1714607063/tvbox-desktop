@@ -3,7 +3,7 @@ import * as cheerio from 'cheerio'
 import type { Site, SiteTestStats, TestResult } from '@shared/types'
 import { asArray, isCmsOk } from './cms'
 import { hasCatalog, requestVod, resolveHeader } from './vod'
-import { searchXbpq, XbpqRuleError } from './xbpq'
+import { searchXbpq } from './xbpq'
 import { fetchText } from './http'
 import { getSettings } from './settings'
 import { getParsed, listSources } from './sources'
@@ -64,6 +64,7 @@ async function writeOverrides(map: OverrideMap): Promise<void> {
 export async function getSites(): Promise<Site[]> {
   const sources = await listSources()
   const overrides = await readOverrides()
+  const { timeout } = await getSettings()
   const seen = new Set<string>()
   const out: Site[] = []
 
@@ -75,7 +76,8 @@ export async function getSites(): Promise<Site[]> {
       if (seen.has(site.key)) continue
       seen.add(site.key)
       const ov = overrides[site.key]
-      const merged: Site = { ...site }
+      // 在读取时应用当前通用设置，避免把同步订阅时的默认值固化为站点设置。
+      const merged: Site = { ...site, timeout: site.timeout ?? timeout }
       if (ov) {
         if (ov.enabled !== undefined) merged.enabled = ov.enabled
         if (ov.name) merged.name = ov.name
@@ -138,7 +140,6 @@ export async function testSite(key: string): Promise<TestResult> {
   const result = await probeSite(site)
   // 同一个 key 可能已换成新的接口，旧测试不能覆盖新配置。
   if (source !== getParsed(site.sourceId)) throw new Error('站点配置已更新，请重新测试')
-  if (result.inconclusive) return result
   const testStats = await saveHealth(site, result)
   return { ...result, testStats }
 }
@@ -149,6 +150,7 @@ async function probeSite(site: Site): Promise<TestResult> {
   const settings = await getSettings()
   const timeout = site.timeout ?? settings.timeout
   const start = Date.now()
+  let displayUrl: string | undefined
 
   try {
     if (hasCatalog(site)) {
@@ -164,10 +166,10 @@ async function probeSite(site: Site): Promise<TestResult> {
     }
 
     if (site.protocol === 'xbpq') {
-      const rows = await searchXbpq(site, '测试', 1)
+      const rows = await searchXbpq(site, '测试', 1, (url) => { displayUrl = url })
       const ms = Date.now() - start
-      if (!rows.length) return { ok: false, inconclusive: true, ms, message: '搜索「测试」未匹配到结果' }
-      return { ok: true, ms, message: '搜索规则可用', sample: rows[0].vod_name }
+      if (!rows.length) return { ok: false, ms, displayUrl, message: '搜索「测试」未匹配到结果' }
+      return { ok: true, ms, displayUrl, message: '搜索规则可用', sample: rows[0].vod_name }
     }
     if (site.protocol === 'html') {
       // 网页规则站：请求搜索地址，再用 rules.list 选择器验证页面结构是否还认得出来。
@@ -198,10 +200,7 @@ async function probeSite(site: Site): Promise<TestResult> {
 
     return { ok: false, ms: 0, message: site.unsupported ?? '该类型暂不支持测试' }
   } catch (err) {
-    if (site.protocol === 'xbpq' && err instanceof XbpqRuleError) {
-      return { ok: false, inconclusive: true, ms: Date.now() - start, message: err.message }
-    }
-    return { ok: false, ms: Date.now() - start, message: (err as Error).message }
+    return { ok: false, ms: Date.now() - start, displayUrl, message: (err as Error).message }
   }
 }
 

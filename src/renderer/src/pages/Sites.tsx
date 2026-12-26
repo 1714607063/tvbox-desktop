@@ -1,19 +1,13 @@
 import { useMemo, useState } from 'react'
 import type { Site, SiteSortMode, SiteType, TestResult } from '@shared/types'
 import { SITE_TYPE_LABEL, SITE_TYPE_TAG } from '@shared/siteLabels'
+import { speedRank } from '../../../shared/siteSpeed'
 import { Switch } from '@/components/Switch'
 import { EmptyState } from '@/components/EmptyState'
 import { Icon } from '@/components/icons'
 import { useApp } from '@/store/useApp'
 
 const TYPE_ORDER: SiteType[] = [3, 4, 5, 6, 7, 8, 1, 0, 2]
-
-// 按原始耗时排序，展示时才舍入。没有可比较成绩时，未测排在失败之前。
-function speedRank(site: Site, mode: SiteSortMode): number {
-  const ms = mode === 'average' ? site.testStats?.averageMs ?? site.health : site.health
-  if (ms === undefined) return Number.MAX_SAFE_INTEGER - 1
-  return ms < 0 ? Number.MAX_SAFE_INTEGER : ms
-}
 
 function SiteHealth({ site, result }: { site: Site; result?: TestResult }): JSX.Element {
   const last = result ? (result.ok ? result.ms : -1) : site.health
@@ -65,22 +59,24 @@ export function Sites(): JSX.Element {
     return map
   }, [sites])
 
-  const filtered = useMemo(() => {
+  const testResultsForFilter = kw.trim() ? health : undefined
+  const matched = useMemo(() => {
     const k = kw.trim().toLowerCase()
     const list = sites.filter((s) => {
       if (typeFilter !== 'all' && s.type !== typeFilter) return false
       if (sourceFilter !== 'all' && s.sourceName !== sourceFilter) return false
-      if (onlyEnabled && !s.enabled) return false
       if (!k) return true
       return (
         s.name.toLowerCase().includes(k) ||
         s.key.toLowerCase().includes(k) ||
-        s.api.toLowerCase().includes(k)
+        s.api.toLowerCase().includes(k) ||
+        s.displayUrl?.toLowerCase().includes(k) ||
+        testResultsForFilter?.get(s.key)?.displayUrl?.toLowerCase().includes(k)
       )
     })
     if (siteSort !== 'default') list.sort((a, b) => speedRank(a, siteSort) - speedRank(b, siteSort))
     return list
-  }, [sites, kw, typeFilter, sourceFilter, onlyEnabled, siteSort])
+  }, [sites, kw, typeFilter, sourceFilter, siteSort, testResultsForFilter])
 
   async function linkT4(site: Site, value: string): Promise<void> {
     const source = sources.find((s) => s.id === site.sourceId)
@@ -97,8 +93,11 @@ export function Sites(): JSX.Element {
     }
   }
 
-  const targets = filtered.filter((s) => !s.unsupported && s.enabled)
-  const enabledKeys = filtered.filter((s) => s.enabled).map((s) => s.key)
+  const enabled = matched.filter((s) => s.enabled)
+  const filtered = onlyEnabled ? enabled : matched
+  const targets = enabled.filter((s) => !s.unsupported)
+  const enableAll = matched.length > 0 && enabled.length === 0
+  const bulkSites = enableAll ? matched.filter((s) => !s.unsupported) : enabled
 
   if (!sites.length) {
     return (
@@ -148,10 +147,10 @@ export function Sites(): JSX.Element {
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => void setSitesEnabled(enabledKeys, false)}
-            disabled={!!testing || !enabledKeys.length}
+            onClick={() => void setSitesEnabled(bulkSites.map((s) => s.key), enableAll)}
+            disabled={!!testing || !bulkSites.length}
           >
-            全部禁用
+            {enableAll ? '全部启用' : '全部禁用'}
           </button>
         </div>
       </div>
@@ -255,6 +254,10 @@ export function Sites(): JSX.Element {
                 <button type="button" className="btn btn-sm" onClick={() => setBinding(null)}>取消</button>
               </form>
             )
+            const result = health.get(site.key)
+            const address = site.protocol === 'xbpq'
+              ? result?.displayUrl || site.displayUrl || '未找到站点地址'
+              : site.api || '未配置接口'
             return (
               <div className="list-row" key={site.key}>
                 <Switch
@@ -279,12 +282,12 @@ export function Sites(): JSX.Element {
                     {site.unsupported ? (
                       <span style={{ color: 'var(--warn)' }}>{site.unsupported}</span>
                     ) : (
-                      <span className="mono">{site.api || '未配置接口'}</span>
+                      <span className="mono" title={site.protocol === 'xbpq' ? address : undefined}>{address}</span>
                     )}
                   </div>
                 </div>
 
-                <SiteHealth site={site} result={health.get(site.key)} />
+                <SiteHealth site={site} result={result} />
 
                 <div className="list-row-actions">
                   {site.protocol === 'spider' || site.linkedT4 ? (

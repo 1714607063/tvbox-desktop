@@ -398,6 +398,23 @@ check(
   true
 )
 
+const detailSourceChanged = await evalJs(`(async () => {
+  const picker = document.querySelector('#source-picker')
+  const target = [...picker.querySelectorAll('.source-item')].find(b => b.textContent.includes('占位符式'))
+  if (!target || target.tagName !== 'BUTTON') return false
+  const url = location.href
+  const length = history.length
+  target.click()
+  for (let i = 0; i < 100 && !target.classList.contains('active'); i++) {
+    await new Promise(r => setTimeout(r, 50))
+  }
+  const links = [...document.querySelectorAll('.detail-actions a, .episode-grid a')]
+  return target.classList.contains('active') && document.querySelector('#source-picker') === picker &&
+    location.href === url && history.length === length &&
+    links.length === 4 && links.every(a => a.hash.startsWith('#/play/self_cms_tpl/1/'))
+})()`)
+check('详情页原地换源，立即播放和选集指向新片源', detailSourceChanged, true)
+
 await evalJs("location.hash = '#/play/self_cms_base/1/0/0'")
 await waitFor("document.querySelectorAll('.player-stage video').length", (v) => v >= 1, 15000)
 check('播放器已挂到页面上', await evalJs("document.querySelectorAll('.art-video-player').length"), 1)
@@ -429,6 +446,24 @@ check(
   await evalJs("document.querySelectorAll('.chip-source.active').length"),
   1
 )
+// 原站和备用站使用相同的影片编号与播放地址，仍应正确换站并保留所在集。
+await evalJs("document.querySelectorAll('.player-episodes .episode')[1].click()")
+await waitFor("document.querySelector('.player-episodes .active')?.textContent", v => v === '自检第02集')
+const switchedInPlace = await evalJs(`(async () => {
+  const stage = document.querySelector('.player-stage-inner')
+  const url = location.href
+  const length = history.length
+  const target = [...document.querySelectorAll('.chip-source')].find(b => b.textContent.includes('占位符式'))
+  if (!target || target.tagName !== 'BUTTON') return false
+  target.click()
+  for (let i = 0; i < 100 && !target.classList.contains('active'); i++) {
+    await new Promise(r => setTimeout(r, 50))
+  }
+  return target.classList.contains('active') && location.href === url && history.length === length &&
+    document.querySelector('.player-stage-inner') === stage &&
+    document.querySelector('.player-episodes .active')?.textContent === '自检第02集'
+})()`)
+check('播放页原地换源，保留当前集、页面地址、导航历史和播放器容器', switchedInPlace, true)
 
 check(
   '搜索 / 详情 / 播放全程没有 JS 异常',
@@ -510,20 +545,17 @@ check(
   await evalJs("document.querySelector('.cat-card .cat-meta')?.textContent ?? ''"),
   (v) => String(v).includes('个子分类')
 )
-check(
-  '目录页副标题提示先选分类',
-  await evalJs("document.querySelector('.page-sub')?.textContent ?? ''"),
-  (v) => /选一个分类/.test(String(v))
-)
-check('还没有选分类时不出内容', await evalJs("document.querySelectorAll('.vod-card').length"), 0)
-
-// ---- 首次选中大类：默认只请求第一个子分类 ----
+// ---- 目录加载完成后自动选中第一个大类，只请求它的第一个子分类 ----
 const pickCategory = (name) =>
   evalJs(`[...document.querySelectorAll('.cat-card, .sub-bar .chip')]
     .find(b => b.textContent.startsWith(${JSON.stringify(name)})).click()`)
-await pickCategory('电影')
+check(
+  '分类目录加载后自动选中第一个大类',
+  await waitFor("document.querySelector('.cat-card:first-child.active .cat-name')?.textContent", v => !!v),
+  '电影'
+)
 const firstPage = await waitFor("document.querySelectorAll('.vod-card').length", (v) => v >= 2, 15000)
-check('选中大类后出海报卡', firstPage, (v) => v >= 2)
+check('无需点击即可显示第一类的海报卡', firstPage, (v) => v >= 2)
 check(
   '首次进入大类默认选中第一个子分类',
   await evalJs("document.querySelector('.sub-bar .chip.active')?.firstChild?.textContent"),
@@ -617,6 +649,13 @@ if (dragStart) {
 const refreshed = await waitFor(cardTitles, (v) => firstPageTypes().length >= 2 && onlyAction(v), 5000)
 check('顶部下拉只重新请求两个站点的动作片首页', firstPageTypes(), ['6', '6'])
 check('下拉后仍停留在动作片列表', refreshed, onlyAction)
+
+await evalJs("[...document.querySelectorAll('.page-actions button')].find(b => b.textContent.includes('清空结果')).click()")
+check(
+  '主动清空后不会立即重选第一项',
+  await waitFor("document.querySelectorAll('.cat-card.active, .vod-card').length", v => v === 0),
+  0
+)
 
 check(
   '分类浏览全程没有 JS 异常',
@@ -1091,10 +1130,20 @@ check(
   ['自检·最近更新（按站点 key）', '自检·分类推荐（按中文名 + 指定分类）', '自检·写了个不存在的源']
 )
 check('来自配置的内容位标成 config 而不是走默认', homeSections.map((s) => s.origin), ['config', 'config', 'config'])
-// 不指定 typeId 时拉的是「最近更新」（ac=detail&pg=1，不带 t）
-check('按站点 key 找得到源并拉到内容', homeSections[0].siteKey === 'self_cms_base' && homeSections[0].n > 0, true)
-// 配置里写的是中文名，得能对上站点
-check('按中文名也能找到源', homeSections[1].siteKey, 'self_cms_tpl')
+// 两个 CMS 桩都能提供这三个栏目。同速时原站优先，原站不存在时按配置顺序。
+const homeTimes = JSON.parse(
+  await evalJs(`Promise.all([window.api.sites.list(), window.api.settings.get()]).then(([sites, settings]) =>
+    JSON.stringify(Object.fromEntries(sites.map(s => [s.key,
+      settings.siteSort === 'average' ? s.testStats?.averageMs ?? s.health : s.health]))))`)
+)
+const baseFirst = homeTimes.self_cms_base <= homeTimes.self_cms_tpl
+const tplFirst = homeTimes.self_cms_tpl <= homeTimes.self_cms_base
+check('按速度选源，同速时优先使用原站', homeSections.map(s => s.siteKey), [
+  baseFirst ? 'self_cms_base' : 'self_cms_tpl',
+  tplFirst ? 'self_cms_tpl' : 'self_cms_base',
+  baseFirst ? 'self_cms_base' : 'self_cms_tpl'
+])
+check('最近更新返回桩站的首部影片', homeSections[0].first, '自检影片甲')
 // 指定了 typeId 就得走分类浏览的地址（桩上 t=6 返回的是「自检分类片6第N页之M」）
 check(
   '指定了分类就按分类拉，而不是拿最近更新糊弄',
@@ -1102,13 +1151,12 @@ check(
   true
 )
 check(
-  '写错的源只让那一行报错，不拖累别的行',
-  homeSections[2].n === 0 && /这个站点不存在/.test(homeSections[2].error ?? ''),
+  '原站不存在时保留栏目并从可用源取得内容',
+  homeSections[2].n > 0 && !homeSections[2].error && homeSections[2].first === homeSections[0].first,
   true
 )
 
-// 界面：首页得真的把内容位画出来。写错的第三条没有内容、只有一行错误文字，
-// 所以只有两行 .home-row —— 这本身就说明错误的那条没把别人带坏。
+// 即使多个栏目使用同一个站点，也应分别展示。
 await goto('#/', 'TVBox Desktop')
 await sleep(600)
 const homeDom = JSON.parse(
@@ -1116,7 +1164,7 @@ const homeDom = JSON.parse(
     `JSON.stringify({ rows: document.querySelectorAll('.home-row').length, cards: document.querySelectorAll('.home-row .vod-card').length, first: document.querySelector('.home-row .vod-card-title')?.textContent?.trim() ?? '' })`
   )
 )
-check('首页把拉到的内容位画成了两条横排（写错的那条只有文字）', homeDom.rows, 2)
+check('首页完整展示三个配置栏目', homeDom.rows, 3)
 check('内容位里的卡片真的渲染出来了', homeDom.cards > 0, true)
 check('第一条卡片有片名', homeDom.first.length > 0, true)
 

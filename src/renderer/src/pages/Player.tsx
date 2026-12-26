@@ -1,20 +1,39 @@
-import Artplayer from 'artplayer'
+import type Artplayer from 'artplayer'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, type Location } from 'react-router-dom'
+import type { ParseResult, Vod } from '@shared/types'
 import { EmptyState } from '@/components/EmptyState'
 import { AiSummary } from '@/components/AiSummary'
 import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/icons'
 import { detailKey, findSourceGroup, useApp } from '@/store/useApp'
 import { createArt } from '@/utils/artplayer'
-import { isDirectMedia, isHls, pickPlayableLine } from '@/utils/media'
+import { isDirectMedia, pickPlayableLine, pickSourceEpisode } from '@/utils/media'
+
+interface SelectedSource {
+  route: Location
+  siteKey: string
+  vodId: string
+  lineIndex: number
+  epIndex: number
+  resolved: ParseResult
+  position: number
+}
 
 export function Player(): JSX.Element {
   const params = useParams()
-  const siteKey = params.siteKey ?? ''
-  const vodId = params.vodId ?? ''
-  const lineIndex = Number(params.lineIndex ?? 0) || 0
-  const epIndex = Number(params.epIndex ?? 0) || 0
+  const route = useLocation()
+  const initialSite = params.siteKey ?? ''
+  const initialId = params.vodId ?? ''
+  // 换源只在当前播放页生效。正常选集、前进或后退时仍按新路由播放。
+  const [selection, setSelection] = useState<SelectedSource>()
+  const [request, setRequest] = useState<{ route: Location; vod: Vod }>()
+  const selected = selection?.route === route ? selection : undefined
+  const pending = request?.route === route ? request.vod : undefined
+  const siteKey = selected?.siteKey ?? initialSite
+  const vodId = selected?.vodId ?? initialId
+  const lineIndex = selected?.lineIndex ?? (Number(params.lineIndex) || 0)
+  const epIndex = selected?.epIndex ?? (Number(params.epIndex) || 0)
 
   const navigate = useNavigate()
   const sites = useApp((s) => s.sites)
@@ -40,7 +59,8 @@ export function Player(): JSX.Element {
   const [resolveNote, setResolveNote] = useState('')
   const [playback, setPlayback] = useState<{ key: string; url: string }>()
 
-  const detail = details[detailKey(siteKey, vodId)]
+  const initialDetail = details[detailKey(initialSite, initialId)]
+  const detail = selected ? details[detailKey(siteKey, vodId)] : initialDetail
   const site = sites.find((s) => s.key === siteKey)
   const line = detail?.lines[lineIndex]
   const episode = line?.episodes[epIndex]
@@ -61,7 +81,7 @@ export function Player(): JSX.Element {
     let alive = true
     setLoading(true)
     setError('')
-    loadDetail(siteKey, vodId)
+    loadDetail(initialSite, initialId)
       .then(() => {
         if (alive) setLoading(false)
       })
@@ -74,7 +94,37 @@ export function Player(): JSX.Element {
     return () => {
       alive = false
     }
-  }, [siteKey, vodId, loadDetail])
+  }, [initialSite, initialId, loadDetail])
+
+  // 先准备新片源，期间旧视频和侧栏保持可用。后一次点击或离开页面会使前一次请求失效。
+  useEffect(() => {
+    if (!pending || !episode) return
+    let alive = true
+    const { siteKey, vod_id: vodId } = pending
+    const switchSource = async (): Promise<void> => {
+      try {
+        const next = await loadDetail(siteKey, vodId)
+        if (!alive) return
+        const target = pickSourceEpisode(next.lines, episode)
+        if (!target) throw new Error('该片源没有当前集')
+        const { lineIndex, epIndex } = target
+        const line = next.lines[lineIndex]
+        const resolved = await window.api.parse.resolve(line.episodes[epIndex].url, { siteKey, flag: line.name })
+        if (!alive) return
+        if (!resolved.ok || !resolved.url) throw new Error(resolved.error || '未获取到播放地址')
+        setSelection({
+          route, siteKey, vodId, lineIndex, epIndex, resolved,
+          position: artRef.current?.currentTime ?? 0
+        })
+      } catch (err) {
+        if (alive) notify(`换源失败：${(err as Error).message}`, 'warn')
+      } finally {
+        if (alive) setRequest(undefined)
+      }
+    }
+    void switchSource()
+    return () => { alive = false }
+  }, [pending, episode, route, loadDetail, notify])
 
   // 换集时重建播放器实例：Artplayer 的 url 不支持热切换 hls 流。
   //
@@ -120,6 +170,12 @@ export function Player(): JSX.Element {
       setPlayback({ key: playbackKey, url })
       art = createArt(el, { url, format, referer, accent: settings?.accent })
       artRef.current = art
+      const position = selected?.position ?? 0
+      if (position > 0) {
+        art.once('video:canplay', () => {
+          if (alive && art && position < art.duration) art.currentTime = position
+        })
+      }
       art.on('video:error', () => {
         setError('视频加载失败，可能是地址已失效、需要 Referer，或者需要解析接口。')
       })
@@ -132,7 +188,7 @@ export function Player(): JSX.Element {
     const boot = async (): Promise<void> => {
       setResolving(!isDirectMedia(raw) || site?.protocol === 'js' || site?.protocol === 't4')
       try {
-        const r = await window.api.parse.resolve(raw, { siteKey, flag: line?.name })
+        const r = selected?.resolved ?? await window.api.parse.resolve(raw, { siteKey, flag: line?.name })
         if (!alive) return
         if (r.ok) {
           setResolveNote(
@@ -186,20 +242,17 @@ export function Player(): JSX.Element {
     }
   }, [episode, mediaUrl, notify])
 
-  /**
-   * 同一部影片的全部片源，用来在播放页直接换源。
-   * 当前这条永远排第一个（即使它没出现在搜索结果里）。
-   */
+  // 用进入播放页时的影片分组，换源后按钮位置不变，也能切回原站。
   const sources = useMemo(() => {
-    if (!detail) return []
+    if (!initialDetail) return []
     const siteNames = new Map(sites.map((s) => [s.key, s.name]))
     return findSourceGroup(
       searchResults,
-      { siteKey, vodId, vodName: detail.vod_name },
+      { siteKey: initialSite, vodId: initialId, vodName: initialDetail.vod_name },
       siteNames,
       filterCommentary
     )
-  }, [searchResults, detail, siteKey, vodId, sites, filterCommentary])
+  }, [searchResults, initialDetail, initialSite, initialId, sites, filterCommentary])
 
   /** 直接打开播放页（没走过搜索）时，按片名现搜一次来找其它片源 */
   const findSources = useCallback(async (): Promise<void> => {
@@ -212,12 +265,10 @@ export function Player(): JSX.Element {
     }
   }, [detail?.vod_name, runSearch])
 
-  // 从别的片源切过来时链接只带 /0/0，而第 0 条线路常常是网页分享页。
-  // 只在「第 0 线路 + 第 0 集 + 当前地址不是直链」时自动纠一次，
-  // 用户自己选的线路不会被改掉。
+  // 只纠正外部链接的默认线路。侧栏换源已选好线路和集数，无需导航。
   const autoFixed = useRef('')
   useEffect(() => {
-    if (!detail || lineIndex !== 0 || epIndex !== 0) return
+    if (selected || !detail || lineIndex !== 0 || epIndex !== 0) return
     const key = detailKey(siteKey, vodId)
     if (autoFixed.current === key) return
     if (isDirectMedia(detail.lines[0]?.episodes[0]?.url ?? '')) return
@@ -227,7 +278,7 @@ export function Player(): JSX.Element {
     navigate(`/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${better}/0`, {
       replace: true
     })
-  }, [detail, lineIndex, epIndex, siteKey, vodId, navigate])
+  }, [selected, detail, lineIndex, epIndex, siteKey, vodId, navigate])
 
   // 当前线路放不了、但另一条线路看起来是直链时，给一个一键切换的入口。
   // 这个 useMemo 必须在下面任何提前 return 之前，否则会打乱 hooks 顺序。
@@ -437,27 +488,24 @@ export function Player(): JSX.Element {
               <div className="source-chips">
                 {sources.map((v) => {
                   const active = v.siteKey === siteKey && v.vod_id === vodId
+                  const switching = pending?.siteKey === v.siteKey && pending.vod_id === v.vod_id
                   const title = v.vod_name && v.vod_name !== detail.vod_name
                     ? `${v.siteName}（该源片名：${v.vod_name}）`
                     : v.siteName
-                  return active ? (
-                    <span
+                  return (
+                    <button
                       key={`${v.siteKey}/${v.vod_id}`}
-                      className="chip chip-source active"
-                      title={`${title} · 正在看`}
+                      type="button"
+                      className={`chip chip-source${active ? ' active' : ''}`}
+                      aria-pressed={active}
+                      aria-busy={switching}
+                      disabled={switching}
+                      title={`${title} · ${active ? '正在看' : switching ? '正在切换' : '点一下换到这个源'}`}
+                      onClick={() => setRequest(active ? undefined : { route, vod: v })}
                     >
-                      <Icon name="check" size={12} />
+                      {active ? <Icon name="check" size={12} /> : switching ? <span className="spin" /> : null}
                       {v.siteName}
-                    </span>
-                  ) : (
-                    <Link
-                      key={`${v.siteKey}/${v.vod_id}`}
-                      className="chip chip-source"
-                      title={`${title} · 点一下换到这个源`}
-                      to={`/play/${encodeURIComponent(v.siteKey)}/${encodeURIComponent(v.vod_id)}/0/0`}
-                    >
-                      {v.siteName}
-                    </Link>
+                    </button>
                   )
                 })}
               </div>

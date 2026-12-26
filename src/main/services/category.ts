@@ -186,6 +186,11 @@ export function bucketOf(name: string): string | null {
   return null
 }
 
+/** 最近更新和扁平分类有时只给出「动作片」等叶子名称，没有父分类。 */
+export function flatBucketOf(name: string): string | null {
+  return bucketOf(name) ?? (/^(动作|爱情|战争|科幻|恐怖|剧情|喜剧|惊悚|悬疑|犯罪)(片|电影)?$/.test(name) ? '电影' : null)
+}
+
 /** 把叶子分类名归到某个大类下的子分类；没命中的就用它自己的名字 */
 export function subOf(bucket: string, leafName: string): string {
   for (const { name, re } of SUBS[bucket] ?? []) if (re.test(leafName)) return name
@@ -237,11 +242,7 @@ function collectLeaves(classes: SiteClass[]): Leaf[] {
       (r) => r.leaf.test(leaf.name) && chain.some((c) => r.parent.test(c.name))
     )
     if (follow) bucket = follow.bucket
-    // Android XML、T4 常只返回扁平分类，没有「电影」等父节点。
-    if (!bucket && /^(动作|爱情|战争|科幻|恐怖|剧情|喜剧|惊悚|悬疑|犯罪)(片|电影)?$/.test(leaf.name)) {
-      bucket = '电影'
-    }
-    if (!bucket) bucket = '其他'
+    if (!bucket) bucket = flatBucketOf(leaf.name) ?? '其他'
 
     const sub = subOf(bucket, leaf.name)
     const rules = SUBS[bucket] ?? []
@@ -251,13 +252,13 @@ function collectLeaves(classes: SiteClass[]): Leaf[] {
   return leaves
 }
 
-async function loadLeaves(site: Site): Promise<Leaf[]> {
-  try {
-    const payload = await requestVod(site, { ac: 'list' })
-    return isCmsOk(payload) ? collectLeaves(normalizeClasses(payload.class)) : []
-  } catch {
-    return []
-  }
+// 首页只按需读取当前候选站点的目录，不能调用会同时访问所有站点的 listCategories。
+export async function loadSiteLeaves(site: Site): Promise<Leaf[]> {
+  const cached = catalog.entries.get(site.key)
+  if (cached && cached.expiresAt > Date.now()) return cached.leaves
+  const payload = await requestVod(site, { ac: 'list' })
+  if (!isCmsOk(payload)) throw new Error(String(payload?.msg || '分类目录加载失败'))
+  return collectLeaves(normalizeClasses(payload.class))
 }
 
 // 第一批结果立即显示，短时间内返回的多站点、多子分类结果合并推送。
@@ -323,7 +324,7 @@ async function refreshCatalog(current: Catalog): Promise<CategoryBucket[]> {
   const worker = async (): Promise<void> => {
     while (current === catalog && cursor < due.length) {
       const site = due[cursor++]
-      const leaves = await loadLeaves(site)
+      const leaves = await loadSiteLeaves(site).catch(() => [])
       if (current !== catalog) return
       // 异常、失败码或空目录都冷却 5 分钟。短暂中断时保留上次可用的分类。
       const previous = current.entries.get(site.key)

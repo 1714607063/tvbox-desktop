@@ -26,6 +26,8 @@ export interface Site {
   playUrl?: string
   /** 归一化后的请求模板，含 {ac} {wd} {pg} {t} {ids} 占位符 */
   api: string
+  /** XBPQ 规则文件或内嵌站点地址，仅供列表展示。 */
+  displayUrl?: string
   ext?: string
   jar?: string
   searchable: boolean
@@ -449,6 +451,8 @@ export interface AppInfo {
 
 export interface TestResult {
   ok: boolean
+  /** 测试时从 XBPQ 规则解析出的站点地址。 */
+  displayUrl?: string
   /** 本次探测无法判断可用性，保留旧成绩和启用状态。 */
   inconclusive?: boolean
   ms: number
@@ -548,9 +552,9 @@ export interface CategoryPage {
   results: SiteSearchResult[]
 }
 
-/** 首页的一个内容位（一行横向滑动的内容） */
+/** 首页的一个栏目，实际供片站点由本次加载结果决定。 */
 export interface HomeSection {
-  /** 去重用的标识：`站点key::分类id`，没有分类时是 `站点key::latest` */
+  /** 配置栏目按配置源和原始位置标识，换站或多个栏目命中同一站时保持不变。 */
   key: string
   title: string
   /** config = 配置源的 home.sections 里写的；default = 没配时按每个可用源自动生成 */

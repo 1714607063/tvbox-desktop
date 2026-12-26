@@ -10,6 +10,7 @@ import { join } from 'node:path'
 const memory = new Map<string, unknown>()
 const dirty = new Set<string>()
 const timers = new Map<string, NodeJS.Timeout>()
+const writing = new Map<string, Promise<void>>()
 const DEBOUNCE_MS = 200
 
 function fileOf(name: string): string {
@@ -42,27 +43,48 @@ export function writeStore<T>(name: string, data: T): void {
   )
 }
 
+// 同一个文件只有一个写入者。写入期间的修改在上次 rename 完成后再落盘。
+async function writePending(name: string): Promise<void> {
+  while (dirty.delete(name)) {
+    clearTimeout(timers.get(name))
+    timers.delete(name)
+    try {
+      await fs.mkdir(app.getPath('userData'), { recursive: true })
+      const file = fileOf(name)
+      await fs.writeFile(`${file}.tmp`, JSON.stringify(memory.get(name), null, 2), 'utf-8')
+      await fs.rename(`${file}.tmp`, file)
+    } catch (cause) {
+      dirty.add(name)
+      throw new Error(`保存 ${name}.json 失败`, { cause })
+    }
+  }
+}
+
+function flushFile(name: string): Promise<void> {
+  const active = writing.get(name)
+  if (active) return active
+  const task = writePending(name).finally(() => writing.delete(name))
+  writing.set(name, task)
+  return task
+}
+
+function pendingFiles(): string[] {
+  return [...new Set([...dirty, ...writing.keys()])]
+}
+
 export async function flushStore(name?: string): Promise<void> {
-  const names = name ? [name] : [...dirty]
-  await Promise.all(
-    names.map(async (n) => {
-      if (!dirty.has(n)) return
-      dirty.delete(n)
-      const t = timers.get(n)
-      if (t) {
-        clearTimeout(t)
-        timers.delete(n)
-      }
-      try {
-        await fs.mkdir(app.getPath('userData'), { recursive: true })
-        const tmp = `${fileOf(n)}.tmp`
-        await fs.writeFile(tmp, JSON.stringify(memory.get(n), null, 2), 'utf-8')
-        await fs.rename(tmp, fileOf(n))
-      } catch (err) {
-        console.error(`[store] 写入 ${n}.json 失败`, err)
-      }
-    })
-  )
+  await Promise.all((name ? [name] : pendingFiles()).map(n =>
+    flushFile(n).catch(err => console.error('[store]', err))
+  ))
+}
+
+/** 更新前等待所有文件，包括等待期间新增的写入。任一失败都中止交接，允许重试。 */
+export async function flushForUpdate(): Promise<void> {
+  while (dirty.size || writing.size) {
+    const results = await Promise.allSettled(pendingFiles().map(flushFile))
+    const failed = results.find(result => result.status === 'rejected')
+    if (failed) throw new Error(`${failed.reason.message}，更新已中止，请重试`, { cause: failed.reason })
+  }
 }
 
 /** 供调试与「打开数据目录」使用 */

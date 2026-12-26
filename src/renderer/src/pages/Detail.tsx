@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import type { Vod } from '@shared/types'
 import { EmptyState } from '@/components/EmptyState'
 import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/icons'
@@ -16,10 +17,19 @@ interface PreviewInfo {
 
 export function Detail(): JSX.Element {
   const { siteKey = '', vodId = '' } = useParams()
+  return <DetailView key={detailKey(siteKey, vodId)} initialSite={siteKey} initialId={vodId} />
+}
+
+function DetailView({ initialSite, initialId }: { initialSite: string; initialId: string }): JSX.Element {
+  const [selected, setSelected] = useState<Vod>()
+  const [pending, setPending] = useState<Vod>()
+  const siteKey = selected?.siteKey ?? initialSite
+  const vodId = selected?.vod_id ?? initialId
   const navigate = useNavigate()
   const sites = useApp((s) => s.sites)
   const details = useApp((s) => s.details)
   const loadDetail = useApp((s) => s.loadDetail)
+  const notify = useApp((s) => s.notify)
   const searchResults = useApp((s) => s.search.results)
   const browseResults = useApp((s) => s.browse.results)
   const filterCommentary = useApp((s) => s.settings?.filterCommentary ?? true)
@@ -32,16 +42,16 @@ export function Detail(): JSX.Element {
    * 两个都要看，否则分类浏览进来的详情页既拿不到片源列表、也没有可用的已知信息。
    */
   const crossResults = useMemo(() => {
-    const hasSite = (rs: typeof searchResults): boolean => rs.some((r) => r.siteKey === siteKey)
+    const hasSite = (rs: typeof searchResults): boolean => rs.some((r) => r.siteKey === initialSite)
     if (hasSite(searchResults)) return searchResults
     if (hasSite(browseResults)) return browseResults
     return searchResults
-  }, [searchResults, browseResults, siteKey])
+  }, [searchResults, browseResults, initialSite])
 
   const [favoriteBusy, setFavoriteBusy] = useState(false)
 
-  const key = detailKey(siteKey, vodId)
-  const detail = details[key]
+  const initialDetail = details[detailKey(initialSite, initialId)]
+  const detail = selected ? details[detailKey(siteKey, vodId)] : initialDetail
   const site = sites.find((s) => s.key === siteKey)
   const favorited = favorites.some((f) => libraryKey(f.siteKey, f.vodId) === libraryKey(siteKey, vodId))
 
@@ -82,11 +92,7 @@ export function Detail(): JSX.Element {
 
   useEffect(() => {
     let alive = true
-    setLoading(true)
-    setError('')
-    setLineIndex(0)
-    setDescOpen(false)
-    loadDetail(siteKey, vodId)
+    loadDetail(initialSite, initialId)
       .then((d) => {
         if (!alive) return
         // 默认选中第一条「地址看起来能直接播」的线路，避免落到分享页上黑屏
@@ -102,7 +108,29 @@ export function Detail(): JSX.Element {
     return () => {
       alive = false
     }
-  }, [siteKey, vodId, loadDetail])
+  }, [initialSite, initialId, loadDetail])
+
+  // 拿到新片源的选集后再一起切换，慢请求或失败不会清空当前详情。
+  useEffect(() => {
+    if (!pending) return
+    let alive = true
+    loadDetail(pending.siteKey, pending.vod_id)
+      .then((next) => {
+        if (!alive) return
+        if (!next.lines.some((line) => line.episodes.length)) {
+          throw new Error('该片源没有可播放的剧集')
+        }
+        setSelected(pending)
+        setLineIndex(pickPlayableLine(next.lines))
+      })
+      .catch((err: Error) => {
+        if (alive) notify(`换源失败：${err.message}`, 'warn')
+      })
+      .finally(() => {
+        if (alive) setPending(undefined)
+      })
+    return () => { alive = false }
+  }, [pending, loadDetail, notify])
 
   const line = detail?.lines[lineIndex]
   const episodes = useMemo(
@@ -110,20 +138,17 @@ export function Detail(): JSX.Element {
     [line, reversed]
   )
 
-  /**
-   * 同一部影片的全部片源。搜索结果里归一化片名相同的就是同一部，
-   * 当前这条永远排在第一个（即使它没出现在搜索结果里）。
-   */
+  // 以进入详情页时的影片分组，换源时只改变高亮，卡片顺序保持不变。
   const sources = useMemo(() => {
-    if (!detail) return []
+    if (!initialDetail) return []
     const siteNames = new Map(sites.map((s) => [s.key, s.name]))
     return findSourceGroup(
       crossResults,
-      { siteKey, vodId, vodName: detail.vod_name },
+      { siteKey: initialSite, vodId: initialId, vodName: initialDetail.vod_name },
       siteNames,
       filterCommentary
     )
-  }, [crossResults, detail, siteKey, vodId, sites, filterCommentary])
+  }, [crossResults, initialDetail, initialSite, initialId, sites, filterCommentary])
 
   if (loading && !detail) {
     return (
@@ -308,48 +333,44 @@ export function Detail(): JSX.Element {
           <div className="section-head">
             <div className="section-title">选择片源</div>
             <span className="text-3 fs-12">
-              同一部影片在 {sources.length} 个站点上都有，点一下换源，选集进度会重新加载
+              同一部影片在 {sources.length} 个站点上都有，点击可切换片源
             </span>
           </div>
           <div className="source-list">
             {sources.map((v) => {
               const active = v.siteKey === siteKey && v.vod_id === vodId
-              const body = (
-                <>
+              const switching = pending?.siteKey === v.siteKey && pending.vod_id === v.vod_id
+              return (
+                <button
+                  key={detailKey(v.siteKey, v.vod_id)}
+                  type="button"
+                  className={`source-item${active ? ' active' : ''}`}
+                  aria-pressed={active}
+                  aria-busy={switching}
+                  disabled={switching}
+                  onClick={() => setPending(active ? undefined : v)}
+                >
                   <span className={`source-icon ${active ? 'on' : ''}`}>
-                    <Icon name={active ? 'check' : 'play'} size={14} />
+                    {switching ? <span className="spin" /> : <Icon name={active ? 'check' : 'play'} size={14} />}
                   </span>
-                  <div className="source-main">
-                    <div className="source-name">
+                  <span className="source-main">
+                    <span className="source-name">
                       {v.siteName}
                       {active ? <span className="tag tag-accent">正在看</span> : null}
-                    </div>
-                    <div className="source-sub">
+                    </span>
+                    <span className="source-sub">
                       {v.vod_remarks || (active ? '当前来源' : '点一下切到这个来源')}
                       {v.vod_name && v.vod_name !== detail.vod_name ? (
                         <span className="source-alias">该源片名：{v.vod_name}</span>
                       ) : null}
-                    </div>
-                  </div>
+                    </span>
+                  </span>
                   {active ? null : (
                     <span className="source-go">
                       切换 <Icon name="chevron-right" size={13} />
                     </span>
                   )}
-                </>
-              )
-              return active ? (
-                <div key={`${v.siteKey}::${v.vod_id}`} className="source-item active">
-                  {body}
-                </div>
-              ) : (
-                <Link
-                  key={`${v.siteKey}::${v.vod_id}`}
-                  className="source-item"
-                  to={`/detail/${encodeURIComponent(v.siteKey)}/${encodeURIComponent(v.vod_id)}`}
-                >
-                  {body}
-                </Link>
+                </button>
               )
             })}
           </div>

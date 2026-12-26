@@ -8,9 +8,11 @@ import type {
   SiteProtocol,
   SiteType
 } from '@shared/types'
+import { DEFAULT_REQUEST_TIMEOUT_SECONDS } from '@shared/settings'
 import { normalizeLives } from './liveConfig'
 import { loadSubscription } from './subscription'
 import { normalizeHeader } from './http'
+import { xbpqAddress } from './xbpq'
 
 /**
  * 配置解析层：同时吃 TVBox 兼容方言与本项目简洁方言。
@@ -192,7 +194,9 @@ export function normalizeSite(input: unknown, ctx: SiteNormalizeContext): Site |
   } else if (type === 2) {
     site.unsupported = '暂不支持此站点类型或规则格式'
   } else if (type === 8) {
-    if (!/^(?:https?:\/\/|\{)/i.test(site.ext?.trim() ?? '')) site.unsupported = 'XBPQ 需要内嵌规则或 HTTP(S) 规则地址'
+    const ext = site.ext?.trim() ?? ''
+    if (!/^(?:https?:\/\/|\{)/i.test(ext)) site.unsupported = 'XBPQ 需要内嵌规则或 HTTP(S) 规则地址'
+    else site.displayUrl = xbpqAddress(ext)
   } else if (!/^https?:\/\//i.test(site.api) &&
     !(type === 7 && ctx.kind === 'file' && raw.localScript === true && /^file:\/\/\//i.test(site.api))) {
     site.unsupported = '此站点缺少可请求的 HTTP(S) 地址，或依赖本地资源'
@@ -290,11 +294,11 @@ export function parseConfig(rawInput: unknown, ctx: SiteNormalizeContext): Parse
 /** 拉取（或读取本地）一份配置源，返回归一化结果 */
 export async function loadConfigSource(
   source: Pick<ConfigSource, 'id' | 'name' | 'url' | 'kind' | 'allowJs' | 't4Endpoints'>,
-  timeout = 20
+  timeout = DEFAULT_REQUEST_TIMEOUT_SECONDS
 ): Promise<ParsedConfig> {
   const json = await loadSubscription(source.url, source.kind, timeout)
   return parseConfig(json, {
     sourceId: source.id, sourceName: source.name, kind: source.kind, allowJs: source.allowJs,
-    t4Endpoints: source.t4Endpoints, defaults: { timeout }
+    t4Endpoints: source.t4Endpoints
   })
 }
