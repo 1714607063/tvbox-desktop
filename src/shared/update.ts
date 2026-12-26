@@ -1,4 +1,4 @@
-export const RELEASE_REPO = 'hgtuj5688/tvbox-desktop'
+export const RELEASE_REPO = '1714607063/tvbox-desktop'
 export const RELEASES_URL = `https://github.com/${RELEASE_REPO}/releases`
 
 export interface UpdateAsset {

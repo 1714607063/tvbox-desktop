@@ -21,7 +21,7 @@ const content = Buffer.from([0x50, 0x4b, 0, 1, 2, 3, 4, 0xff])
 const name = 'TVBox.Desktop-0.10.0-x64.zip'
 const asset = {
   kind: 'zip', name, size: content.length,
-  url: 'https://github.com/hgtuj5688/tvbox-desktop/releases/download/v0.10.0/' + name,
+  url: 'https://github.com/1714607063/tvbox-desktop/releases/download/v0.10.0/' + name,
   sha256: createHash('sha256').update(content).digest('hex')
 }
 

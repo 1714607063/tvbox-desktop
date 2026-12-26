@@ -13,7 +13,7 @@ const { outputFiles } = await build({
 })
 const { checkUpdate } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'))
 
-const base = 'https://github.com/hgtuj5688/tvbox-desktop/releases'
+const base = 'https://github.com/1714607063/tvbox-desktop/releases'
 const digest = 'ab'.repeat(32)
 function asset(kind, version = '0.10.0') {
   const name = `TVBox.Desktop-${version}-x64.${kind}`
@@ -26,7 +26,7 @@ function asset(kind, version = '0.10.0') {
 function mockLatest(t) {
   const release = { tag_name: 'v0.10.0', draft: false, prerelease: false, assets: [asset('zip')] }
   t.mock.method(globalThis, 'fetch', async url => {
-    assert.equal(String(url), 'https://api.github.com/repos/hgtuj5688/tvbox-desktop/releases/latest')
+    assert.equal(String(url), 'https://api.github.com/repos/1714607063/tvbox-desktop/releases/latest')
     return Response.json(release)
   })
   return release
@@ -62,6 +62,7 @@ test('没有可信附件时只保留项目发布页', async t => {
   for (const change of [
     { digest: null }, { digest: 'sha256:bad' }, { state: 'new' }, { size: 0 },
     { browser_download_url: 'https://example.invalid/download' },
+    { browser_download_url: asset('zip').browser_download_url.replace('/1714607063/', '/other-owner/') },
     { browser_download_url: asset('zip', '0.9.0').browser_download_url }
   ]) {
     release.assets = [{ ...asset('zip'), ...change }, { ...asset('exe'), name: 'Other.exe' }]

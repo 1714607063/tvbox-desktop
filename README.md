@@ -1,7 +1,7 @@
 # TVBox Desktop
 
-[![Release](https://img.shields.io/github/v/release/hgtuj5688/tvbox-desktop?label=%E4%B8%8B%E8%BD%BD&color=2563EB)](https://github.com/hgtuj5688/tvbox-desktop/releases/latest)
-[![License](https://img.shields.io/github/license/hgtuj5688/tvbox-desktop?color=16A34A)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/1714607063/tvbox-desktop?label=%E4%B8%8B%E8%BD%BD&color=2563EB)](https://github.com/1714607063/tvbox-desktop/releases/latest)
+[![License](https://img.shields.io/github/license/1714607063/tvbox-desktop?color=16A34A)](LICENSE)
 
 纯白极简的 Windows 影视聚合客户端。吃安卓 TVBox 的配置订阅格式，用桌面端更好用的交互方式呈现。
 
@@ -23,15 +23,12 @@
 
 ## 下载安装
 
-去 **[Releases](https://github.com/hgtuj5688/tvbox-desktop/releases/latest)** 下载，两个文件选一个：
+在 **[GitHub Releases](https://github.com/1714607063/tvbox-desktop/releases)** 选择适合的安装包。应用内的「设置 → 关于 → 检查更新」也从这里获取最新正式版。
 
 | 文件 | 用途 |
 |---|---|
-| [`TVBox.Desktop-0.1.0-x64.exe`](https://github.com/hgtuj5688/tvbox-desktop/releases/download/v0.1.0/TVBox.Desktop-0.1.0-x64.exe) | **安装版（推荐）**。双击一路下一步，会建开始菜单与桌面快捷方式，可在「应用和功能」里卸载 |
-| [`TVBox.Desktop-0.1.0-x64.zip`](https://github.com/hgtuj5688/tvbox-desktop/releases/download/v0.1.0/TVBox.Desktop-0.1.0-x64.zip) | **免安装版**。解压到任意目录，直接跑里面的 `TVBox Desktop.exe` |
-
-> 仓库里的文件名带空格（`TVBox Desktop-0.1.0-x64.exe`），GitHub 上传时会把空格换成点，下载下来的是上面表格里那个名字，内容一样。
-
+| `TVBox.Desktop-<版本号>-x64.exe` | **安装版（推荐）**。双击一路下一步，会建开始菜单与桌面快捷方式，可在「应用和功能」里卸载 |
+| `TVBox.Desktop-<版本号>-x64.zip` | **免安装版**。解压到任意目录，直接跑里面的 `TVBox Desktop.exe` |
 
 安装位置默认为 `%LOCALAPPDATA%\Programs\TVBox Desktop`；安装向导里可以改，但**别装到 `C:\Program Files` 这类需要管理员权限的目录**——那样 `data\` 写不进去，配置会退回系统用户目录。
 
