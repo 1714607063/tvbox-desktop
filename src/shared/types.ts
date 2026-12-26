@@ -449,6 +449,8 @@ export interface AppInfo {
 
 export interface TestResult {
   ok: boolean
+  /** 本次探测无法判断可用性，保留旧成绩和启用状态。 */
+  inconclusive?: boolean
   ms: number
   message: string
   sample?: string

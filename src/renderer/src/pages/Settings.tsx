@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { NavLink } from 'react-router-dom'
 import type { AppSettings, ConfigSource, ParseInfo, ParseTestResult, PlayerInfo } from '@shared/types'
 import { useApp } from '@/store/useApp'
+import { AppVersion } from '@/components/AppVersion'
 import { Switch } from '@/components/Switch'
 import { Icon } from '@/components/icons'
 import { relativeTime } from '@/utils/format'
@@ -311,10 +312,7 @@ export function Settings(): JSX.Element {
             </div>
           </div>
           <div className="panel">
-            <div className="kv">
-              <div className="kv-key">版本</div>
-              <div className="kv-value mono">v{info?.version ?? '—'}</div>
-            </div>
+            <AppVersion version={info?.version} />
             <div className="kv">
               <div className="kv-key">运行环境</div>
               <div className="kv-value mono">

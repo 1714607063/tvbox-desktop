@@ -3,7 +3,7 @@ import * as cheerio from 'cheerio'
 import type { Site, SiteTestStats, TestResult } from '@shared/types'
 import { asArray, isCmsOk } from './cms'
 import { hasCatalog, requestVod, resolveHeader } from './vod'
-import { searchXbpq } from './xbpq'
+import { searchXbpq, XbpqRuleError } from './xbpq'
 import { fetchText } from './http'
 import { getSettings } from './settings'
 import { getParsed, listSources } from './sources'
@@ -130,11 +130,15 @@ export async function setSiteOrder(key: string, order: number): Promise<void> {
 export async function testSite(key: string): Promise<TestResult> {
   const site = await getSite(key)
   if (!site) return { ok: false, ms: 0, message: '站点不存在' }
+  if (site.protocol === 'xbpq' && (site.unsupported || site.searchable === false)) {
+    return { ok: false, inconclusive: true, ms: 0, message: site.unsupported || '此站点已关闭搜索，无法通过搜索测试' }
+  }
   if (site.unsupported) return { ok: false, ms: 0, message: site.unsupported }
   const source = getParsed(site.sourceId)
   const result = await probeSite(site)
   // 同一个 key 可能已换成新的接口，旧测试不能覆盖新配置。
   if (source !== getParsed(site.sourceId)) throw new Error('站点配置已更新，请重新测试')
+  if (result.inconclusive) return result
   const testStats = await saveHealth(site, result)
   return { ...result, testStats }
 }
@@ -162,7 +166,7 @@ async function probeSite(site: Site): Promise<TestResult> {
     if (site.protocol === 'xbpq') {
       const rows = await searchXbpq(site, '测试', 1)
       const ms = Date.now() - start
-      if (!rows.length) return { ok: false, ms, message: '未匹配到搜索结果，请检查 XBPQ 规则' }
+      if (!rows.length) return { ok: false, inconclusive: true, ms, message: '搜索「测试」未匹配到结果' }
       return { ok: true, ms, message: '搜索规则可用', sample: rows[0].vod_name }
     }
     if (site.protocol === 'html') {
@@ -194,6 +198,9 @@ async function probeSite(site: Site): Promise<TestResult> {
 
     return { ok: false, ms: 0, message: site.unsupported ?? '该类型暂不支持测试' }
   } catch (err) {
+    if (site.protocol === 'xbpq' && err instanceof XbpqRuleError) {
+      return { ok: false, inconclusive: true, ms: Date.now() - start, message: err.message }
+    }
     return { ok: false, ms: Date.now() - start, message: (err as Error).message }
   }
 }

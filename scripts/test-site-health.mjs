@@ -7,12 +7,20 @@ import { build } from 'esbuild'
 
 const { outputFiles } = await build({
   stdin: {
-    contents: "export * from './sites'; export { reset, replaceSource, readStore, writeStore } from './sources'",
+    contents: `
+      import { testSite, setSitesEnabled } from './sites'
+      export * from './sites'
+      export { reset, replaceSource, readStore, writeStore, getParsed, XbpqRuleError } from './sources'
+      export { useApp } from '@/store/useApp'
+      window.api.sites = { test: testSite, setAllEnabled: setSitesEnabled }
+    `,
     resolveDir: fileURLToPath(new URL('../src/main/services/', import.meta.url))
   },
   platform: 'node', format: 'esm', bundle: true, write: false,
+  alias: { '@': fileURLToPath(new URL('../src/renderer/src', import.meta.url)) },
   banner: {
-    js: 'import { createRequire } from "node:module"; const require = createRequire(' + JSON.stringify(import.meta.url) + ')'
+    js: 'import { createRequire } from "node:module"; const require = createRequire(' + JSON.stringify(import.meta.url) +
+      '); const window = { api: {} }; const navigator = { onLine: true }'
   },
   footer: { js: '//# sourceURL=site-health-test.bundle.mjs' },
   plugins: [{
@@ -39,15 +47,59 @@ const { outputFiles } = await build({
         export const hasCatalog = site => site.protocol === 'cms'
         export const requestVod = site => respond(site.key)
         export const resolveHeader = () => ({})
-        export const searchXbpq = () => { throw new Error('只测试 CMS') }
+        export class XbpqRuleError extends Error {}
+        export const searchXbpq = site => respond(site.key)
       ` }))
     }
   }]
 })
-const { testSite, getSite, setSitesEnabled, reset, replaceSource, readStore, writeStore } = await import(
+const { testSite, getSite, getSites, setSitesEnabled, reset, replaceSource, readStore, writeStore,
+  getParsed, XbpqRuleError, useApp } = await import(
   'data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64')
 )
 const success = { code: 1, list: [{ vod_name: '测试' }] }
+
+test('XBPQ 未匹配和本地规则不支持保留上次成绩，批量测试只关闭网络失败的站点', async () => {
+  let initial = true
+  reset(key => {
+    if (initial) return success.list
+    if (key === 'a') return []
+    if (key === 'b') throw new XbpqRuleError('XBPQ 搜索规则不支持')
+    throw new Error('HTTP 503')
+  })
+  for (const site of getParsed('test').sites) site.protocol = 'xbpq'
+  assert.equal((await testSite('a')).ok, true)
+  initial = false
+  const sites = await getSites()
+  const history = structuredClone(await readStore('sites'))
+  let summary
+  useApp.setState({ sites, settings: { autoDisableSites: true }, notify: text => { summary = text } })
+  await useApp.getState().testSites(sites)
+  const { sites: displayed, siteTestResults } = useApp.getState()
+  assert.equal(siteTestResults.get('a').inconclusive, true)
+  assert.match(siteTestResults.get('a').message, /未匹配/)
+  assert.equal(siteTestResults.get('b').inconclusive, true)
+  assert.equal(siteTestResults.get('b').message, 'XBPQ 搜索规则不支持')
+  assert.deepEqual(displayed.slice(0, 2), sites.slice(0, 2))
+  assert.deepEqual((await readStore('sites')).a, history.a)
+  assert.equal((await readStore('sites')).b, undefined)
+  assert.equal(displayed[2].enabled, false)
+  assert.equal(displayed[2].health, -1)
+  assert.equal(displayed[2].testStats.attempts, 1)
+  assert.deepEqual(await getSites(), displayed)
+  assert.match(summary, /不可用 1 个，未判定 2 个，已自动关闭 1 个/)
+})
+
+test('XBPQ 不可搜索时跳过探测，保留手动停用状态', async () => {
+  let calls = 0
+  reset(() => { calls++; return [] })
+  Object.assign(getParsed('test').sites[0], { protocol: 'xbpq', searchable: false })
+  await setSitesEnabled(['a'], false)
+  const result = await testSite('a')
+  assert.equal(result.inconclusive, true)
+  assert.equal(calls, 0)
+  assert.deepEqual((await readStore('sites')).a, { enabled: false })
+})
 
 test('并发测速保存每站耗时，失败时覆盖旧成绩且不直接改变启用状态', async t => {
   let now = 1000

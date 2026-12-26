@@ -102,7 +102,7 @@ export async function request(url: string, options: RequestOptions = {}): Promis
   } catch (err) {
     const e = err as Error
     if (e.name === 'AbortError') throw new Error(`请求超时（${timeoutMs / 1000}s）`)
-    throw new Error(e.message || '网络请求失败')
+    throw new Error(e.message || '网络请求失败', { cause: e.cause })
   } finally {
     clearTimeout(timer)
   }

@@ -19,7 +19,7 @@ const { outputFiles } = await build({
   },
   footer: { js: '//# sourceURL=xbpq-test.bundle.mjs' }
 })
-const { parseConfig, searchXbpq, detailXbpq } = await import(
+const { parseConfig, searchXbpq, detailXbpq, XbpqRuleError } = await import(
   'data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64')
 )
 
@@ -54,6 +54,36 @@ const server = createServer(async (req, res) => {
   calls.push({ url, method: req.method, headers: req.headers, body })
   if (url.pathname === '/ext.json') return res.end('// JSON5\n' + JSON.stringify(rules).replace(/}$/, ',}'))
   if (url.pathname === '/vod/search') return res.end(searchPage)
+  if (url.pathname === '/') return res.end([
+    '<form action="/account"><input name="q"><input type="password"></form>',
+    '<form action="https://example.invalid/search"><input name="wd"></form>',
+    '<form action="/vodsearch/-------------.html?type=vod" method="get">',
+    '<input type="hidden" name="mid" value="1"><input type="hidden" name="token" value="ignore">',
+    '<input class="search-input" name="wd"></form>'
+  ].join(''))
+  if (url.pathname === '/post-form') return res.end(
+    '<form action="/vod/search" method="post"><input name="searchword"></form>')
+  if (url.pathname === '/vodsearch/-------------.html') return res.end([
+    '<nav><a href="/category">测试分类</a></nav>',
+    '<a href="/index.php/vod/detail/id/1.html" title="无关推荐">无关推荐</a>',
+    '<div class="module-search-item"><a href="/index.php/vod/detail/id/2.html">',
+    '<img alt="测试影片" data-original="/found.jpg"></a><div class="module-item-note">更新至3集</div></div>',
+    '<a href="/index.php/vod/detail/id/2.html">测试影片</a>',
+    '<a href="/vodplay/3"><img alt="测试播放"></a>'
+  ].join(''))
+  if (url.pathname === '/no-form') return res.end('<html>首页</html>')
+  if (url.pathname === '/index.php/ajax/suggest') {
+    if (url.searchParams.get('wd') === '停用') return res.end('{"code":999}')
+    if (url.searchParams.get('wd') === '空') return res.end('{"code":1,"list":[]}')
+    if (url.searchParams.get('wd') === '未开放') return res.writeHead(404).end()
+    return res.end(JSON.stringify({ code: 1, url: '/search', list: [
+      { id: 5, name: '甲', vod_link: '/detail/a', pic: '/a.jpg' },
+      { id: 6, name: '重复', vod_link: '/detail/a' },
+      { id: 7, name: '不安全', vod_link: 'javascript:foo()' }
+    ] }))
+  }
+  if (url.pathname === '/empty-rule') return res.end('{}')
+  if (url.pathname === '/reset') return res.destroy()
   if (url.pathname === '/detail/a') return res.end(detailPage)
   if (url.pathname === '/slow') return
   res.writeHead(404).end()
@@ -94,12 +124,52 @@ try {
   assert.equal(calls.at(-1).method, 'POST')
   assert.equal(new URLSearchParams(calls.at(-1).body).get('query'), '本地')
   assert.equal((await detailXbpq(inline, hits[0].vod_id)).lines[0].episodes.length, 2)
+  const source = (ext) => ({ ...site, ext: JSON.stringify(ext) })
+  // 截图对应的规则将三个字段都留空，主页和分类地址指向内容站。
+  const auto = source({
+    主页url: base + '/', 分类url: base + '/index.php/vod/show/id/{cateId}/page/{catePg}.html',
+    搜索模式: '1', 搜索url: '', 搜索数组: '', 数组: '', 图片: 'data-original="&&"', 链接: 'href="&&"'
+  })
+  const cards = await searchXbpq(auto, '测试 + &', 10)
+  assert.deepEqual(cards.map(v => v.vod_name), ['测试影片'])
+  assert.equal(cards[0].vod_id, base + '/index.php/vod/detail/id/2.html')
+  assert.equal(cards[0].vod_pic, base + '/found.jpg')
+  assert.equal(cards[0].vod_remarks, '更新至3集')
+  assert.equal(calls.at(-1).url.pathname, '/vodsearch/-------------.html')
+  assert.deepEqual(Object.fromEntries(calls.at(-1).url.searchParams), { type: 'vod', mid: '1', wd: '测试 + &' })
+  assert.equal(calls.at(-2).url.pathname, '/')
+  const category = source({ 分类url: base + '/show/{cateId}-{catePg}.html', 数组: 'stui-vodlist__box&&</h4>' })
+  assert.equal((await searchXbpq(category, '测试', 1))[0].vod_name, '测试影片')
+  const post = source({ 主页url: base + '/post-form', 数组: rules.搜索数组, 二次截取: rules.搜索二次截取 })
+  assert.equal((await searchXbpq(post, '测试', 1))[0].vod_name, '测试 & 甲')
+  assert.equal(calls.at(-1).method, 'POST')
+  assert.equal(new URLSearchParams(calls.at(-1).body).get('searchword'), '测试')
+  const branch = source({
+    搜索url: base + '/vod/search?wd=&pg={pg}', 数组: '默认--<li>&&</li>||搜索--<article>&&</article>',
+    标题: '默认--<h2>&&</h2>||搜索--title="&&"', 二次截取: '<main>&&</main>'
+  })
+  assert.equal((await searchXbpq(branch, '测试', 1))[0].vod_name, '测试 & 甲')
+  assert.equal(calls.at(-1).url.searchParams.get('wd'), '测试')
+  const suggest = source({ 主页url: base + '/no-form' })
+  const suggested = await searchXbpq(suggest, '甲', 10)
+  assert.deepEqual(suggested.map(v => v.vod_id), [base + '/detail/a'])
+  assert.equal(suggested[0].vod_pic, base + '/a.jpg')
+  assert.deepEqual(await searchXbpq(suggest, '空', 1), [])
+  await assert.rejects(searchXbpq(suggest, '停用', 1), XbpqRuleError)
+  await assert.rejects(searchXbpq(suggest, '未开放', 1), XbpqRuleError)
+  const count = calls.length
+  await assert.rejects(searchXbpq({ ...site, ext: base + '/empty-rule' }, '不发送给规则仓库', 1), XbpqRuleError)
+  assert.equal(calls.length, count + 1)
+  await assert.rejects(searchXbpq({ ...site, ext: base + '/missing' }, 'a', 1), /下载规则失败.*HTTP 404/)
+  await assert.rejects(searchXbpq(source({ 主页url: base + '/missing' }), 'a', 1), /请求主页失败.*HTTP 404/)
+  await assert.rejects(searchXbpq(source({ 搜索url: base + '/missing?wd={wd}' }), 'a', 1), /请求搜索页失败.*HTTP 404/)
+  await assert.rejects(searchXbpq(source({ 搜索url: base + '/reset?wd={wd}' }), 'a', 1), /请求搜索页失败.*连接中断/)
   await assert.rejects(searchXbpq({ ...site, ext: 'file:///private' }, 'a', 1), /HTTP/)
   await assert.rejects(searchXbpq({ ...site, ext: '{搜索url: run()}' }, 'a', 1), /JSON/)
-  await assert.rejects(searchXbpq({ ...site, ext: '{}' }, 'a', 1), /搜索数组/)
+  await assert.rejects(searchXbpq({ ...site, ext: '{}' }, 'a', 1), /主页url 或分类url/)
   await assert.rejects(searchXbpq({ ...site, ext: base + '/slow', timeout: 0.1 }, 'a', 1), /超时/)
   assert.ok(!calls.some(({ url }) => url.pathname.endsWith('.jar')))
-  console.log('XBPQ 声明式规则测试通过，覆盖 GET、POST、内嵌规则、远程规则、多线路和失败路径')
+  console.log('XBPQ 规则测试通过，覆盖缺省搜索、同源表单、JSON、GET/POST、多线路和分阶段错误')
 } finally {
   server.closeAllConnections()
   server.close()

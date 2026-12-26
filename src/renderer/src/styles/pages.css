@@ -384,6 +384,15 @@
   word-break: break-all;
 }
 
+.kv.app-version {
+  padding-block: 7px;
+}
+
+.app-version .update-actions {
+  flex-wrap: wrap;
+  word-break: normal;
+}
+
 .code-block {
   background: var(--bg-2);
   border: 1px solid var(--border);

@@ -615,6 +615,7 @@ export const useApp = create<AppState>((set, get) => ({
     const failed: string[] = []
     let cursor = 0
     let errors = 0
+    let inconclusive = 0
     set({ siteTesting: { total, pending: new Set(pending) } })
     const worker = async (): Promise<void> => {
       while (get().sites === sites && cursor < targets.length) {
@@ -623,7 +624,8 @@ export const useApp = create<AppState>((set, get) => ({
           const result = await window.api.sites.test(site.key)
           if (get().sites !== sites) return
           results.set(site.key, result)
-          if (site.enabled && !site.unsupported && result.ok === false) failed.push(site.key)
+          if (result.inconclusive) inconclusive++
+          else if (site.enabled && !site.unsupported && result.ok === false) failed.push(site.key)
         } catch {
           // IPC 失败或配置已变，不能据此判断站点不可用。
           errors++
@@ -646,15 +648,17 @@ export const useApp = create<AppState>((set, get) => ({
       set({
         sites: sites.map((site) => {
           const r = results.get(site.key)
-          return r ? { ...site, health: r.ok ? r.ms : -1, testStats: r.testStats } : site
+          return r && !r.inconclusive ? { ...site, health: r.ok ? r.ms : -1, testStats: r.testStats } : site
         })
       })
       const offline = navigator.onLine === false
       const disable = (settings?.autoDisableSites ?? true) && !offline && failed.length > 0
       if (disable) await get().setSitesEnabled(failed, false)
       const ok = [...results.values()].filter((r) => r.ok).length
+      const unavailable = results.size - ok - inconclusive
       const summary = [`已测试 ${results.size} 个站点`, `可用 ${ok} 个`]
-      if (results.size > ok) summary.push(`不可用 ${results.size - ok} 个`)
+      if (unavailable) summary.push(`不可用 ${unavailable} 个`)
+      if (inconclusive) summary.push(`未判定 ${inconclusive} 个`)
       if (disable) summary.push(`已自动关闭 ${failed.length} 个`)
       else if (offline && failed.length) summary.push('本机离线，未自动关闭')
       if (errors) summary.push(`${errors} 个测试未完成`)

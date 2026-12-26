@@ -20,13 +20,13 @@ function SiteHealth({ site, result }: { site: Site; result?: TestResult }): JSX.
   if (last === undefined) return <span className="health">未测试</span>
   const stats = result?.testStats ?? site.testStats
   const avg = stats?.averageMs ?? (last >= 0 ? last : undefined)
-  const recent = last >= 0 ? `最近 ${last}ms` : '最近失败'
+  const recent = result?.inconclusive ? '本次未判定' : last >= 0 ? `最近 ${last}ms` : '最近失败'
   const average = avg === undefined ? '平均 —' : `平均 ${Math.round(avg * 10) / 10}ms`
   const message = result?.message ?? ''
   const counts = stats ? `共测试 ${stats.attempts} 次，平均耗时仅统计成功的 ${stats.successes} 次` : ''
   return (
     <span className="health" title={[counts, message].filter(Boolean).join('\n')}>
-      <span className={`dot ${last >= 0 ? 'ok' : 'bad'}`} />
+      {!result?.inconclusive && <span className={`dot ${last >= 0 ? 'ok' : 'bad'}`} />}
       {recent} · {average}
       {message && <span className="truncate">· {message}</span>}
     </span>

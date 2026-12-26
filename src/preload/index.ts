@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '@shared/ipc'
+import type { UpdateAsset, UpdateInfo } from '@shared/update'
 import type {
   AiFrame,
   AiSummaryInput,
@@ -53,6 +54,24 @@ async function requestCategory<T>(
 const api = {
   info: (): Promise<AppInfo> => ipcRenderer.invoke(IPC.appInfo),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IPC.openExternal, url),
+
+  update: {
+    check: (): Promise<UpdateInfo> => ipcRenderer.invoke(IPC.updateCheck),
+    async download(
+      version: string, kind: UpdateAsset['kind'], onProgress: (percent: number) => void
+    ): Promise<boolean> {
+      const listener = (_e: Electron.IpcRendererEvent, percent: number): void => onProgress(percent)
+      ipcRenderer.on(IPC.updateProgress, listener)
+      try {
+        return await ipcRenderer.invoke(IPC.updateDownload, version, kind)
+      } finally {
+        ipcRenderer.removeListener(IPC.updateProgress, listener)
+      }
+    },
+    cancel: (): Promise<void> => ipcRenderer.invoke(IPC.updateCancel),
+    reveal: (): Promise<void> => ipcRenderer.invoke(IPC.updateReveal),
+    openData: (): Promise<void> => ipcRenderer.invoke(IPC.updateOpenData)
+  },
 
   settings: {
     get: (): Promise<AppSettings> => ipcRenderer.invoke(IPC.settingsGet),

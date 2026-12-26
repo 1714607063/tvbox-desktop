@@ -2,6 +2,12 @@
 export const IPC = {
   appInfo: 'app:info',
   openExternal: 'app:open-external',
+  updateCheck: 'update:check',
+  updateDownload: 'update:download',
+  updateProgress: 'update:progress',
+  updateCancel: 'update:cancel',
+  updateReveal: 'update:reveal',
+  updateOpenData: 'update:open-data',
 
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',

@@ -2,6 +2,8 @@ import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron'
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { IPC } from '@shared/ipc'
+import type { UpdateAsset, UpdateInfo } from '@shared/update'
+import { checkUpdate, downloadUpdate } from './services/update'
 import type { AiFrame, AiSummaryInput, AppInfo, FavoriteItem, HistoryItem, SearchOptions, SearchResponse } from '@shared/types'
 import { getVodDetail } from './services/detail'
 import { summarizeEpisode, summarizeEpisodeVisual } from './services/ai'
@@ -134,7 +136,72 @@ async function createWindow(): Promise<void> {
   }
 }
 
+function registerUpdateIpc(): void {
+  let checked: UpdateInfo | undefined
+  let checking = false
+  let active: AbortController | undefined
+  let downloaded: string | undefined
+  let quitting = false
+
+  // 等下载任务清理未完成的文件后再退出。
+  app.on('before-quit', (event) => {
+    if (!active) return
+    event.preventDefault()
+    quitting = true
+    active.abort()
+  })
+
+  ipcMain.handle(IPC.updateCheck, async () => {
+    if (active || checking) throw new Error('正在检查或下载更新')
+    checking = true
+    checked = undefined
+    try {
+      checked = await checkUpdate(app.getVersion())
+      return checked
+    } finally {
+      checking = false
+    }
+  })
+
+  // 下载地址、校验值和目标路径均由主进程决定。只允许下载上次检查到的新版。
+  ipcMain.handle(IPC.updateDownload, async ({ sender }, version: string, kind: UpdateAsset['kind']) => {
+    if (active) throw new Error('已有更新正在下载')
+    const asset = checked?.available && checked.latestVersion === version
+      ? checked.assets.find((a) => a.kind === kind) : undefined
+    if (!asset) throw new Error('请重新检查更新')
+    const controller = new AbortController()
+    active = controller
+    const cancel = (): void => controller.abort()
+    sender.once('destroyed', cancel)
+    sender.once('did-navigate', cancel)
+    try {
+      downloaded = await downloadUpdate(asset, app.getPath('downloads'), controller.signal, (percent) => {
+        if (!sender.isDestroyed()) sender.send(IPC.updateProgress, percent)
+      })
+      shell.showItemInFolder(downloaded)
+      return true
+    } catch (err) {
+      if (controller.signal.aborted) return false
+      throw err
+    } finally {
+      sender.removeListener('destroyed', cancel)
+      sender.removeListener('did-navigate', cancel)
+      active = undefined
+      if (quitting) app.quit()
+    }
+  })
+  ipcMain.handle(IPC.updateCancel, () => active?.abort())
+  ipcMain.handle(IPC.updateReveal, () => {
+    if (!downloaded || !existsSync(downloaded)) throw new Error('未找到已下载的更新包')
+    shell.showItemInFolder(downloaded)
+  })
+  ipcMain.handle(IPC.updateOpenData, async () => {
+    if (await shell.openPath(app.getPath('userData'))) throw new Error('无法打开数据目录')
+  })
+}
+
 function registerIpc(): void {
+  registerUpdateIpc()
   ipcMain.handle(IPC.appInfo, (): AppInfo => {
     return {
       version: app.getVersion(),
