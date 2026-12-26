@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
 import { PullToRefresh } from '@/components/PullToRefresh'
 import { VodCard } from '@/components/VodCard'
@@ -9,6 +9,7 @@ import type { CategoryBucket } from '@shared/types'
 
 export function Search(): JSX.Element {
   const [params, setParams] = useSearchParams()
+  const { key: locationKey } = useLocation()
   const sites = useApp((s) => s.sites)
   const search = useApp((s) => s.search)
   const runSearch = useApp((s) => s.runSearch)
@@ -25,7 +26,7 @@ export function Search(): JSX.Element {
 
   const wdParam = params.get('wd') ?? ''
   const [siteFilter, setSiteFilter] = useState<string | null>(null)
-  /** 已经发起过的关键词，避免 URL 变化重复触发 */
+  /** 每次导航只搜索一次，同时允许从历史记录再次提交当前关键词。 */
   const lastRun = useRef('')
 
   const usable = useMemo(
@@ -36,11 +37,11 @@ export function Search(): JSX.Element {
   // 顶部搜索框进来时自动开搜；没有关键词时进分类目录
   useEffect(() => {
     if (!wdParam || !usable.length) return
-    if (lastRun.current === wdParam) return
-    lastRun.current = wdParam
+    if (lastRun.current === locationKey) return
+    lastRun.current = locationKey
     setSiteFilter(null)
     void runSearch(wdParam)
-  }, [wdParam, usable.length, runSearch])
+  }, [wdParam, locationKey, usable.length, runSearch])
 
   // 目录是懒加载的：第一次进没有关键词的页面时拉一次，之后复用
   useEffect(() => {
