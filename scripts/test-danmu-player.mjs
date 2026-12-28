@@ -1,4 +1,4 @@
-// 独立的隐藏 Electron 窗口，使用实际点播页、preload、弹幕存储和一段静音 WAV。
+// 独立的隐藏 Electron 窗口，使用实际点播页、preload、在线弹幕接口与模拟的 HTTP 响应和一段静音 WAV。
 // 无需站点、服务器或已有播放记录。加 --screenshots 可在 dist/danmu-test/ 中保留检查图。
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -16,7 +16,7 @@ const shared = { bundle: true, alias: { '@': join(root, 'src/renderer/src'), '@s
 const nodeBuild = { ...shared, platform: 'node', external: ['electron'] }
 
 const main = `
-  import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+  import { app, BrowserWindow, ipcMain } from 'electron'
   import { writeFileSync } from 'node:fs'
   import { join } from 'node:path'
   import { pathToFileURL } from 'node:url'
@@ -25,7 +25,32 @@ const main = `
   app.setPath('userData', __dirname)
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
   const errors = []
-  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [join(__dirname, 'demo.xml')] })
+  delete process.env.DANDANPLAY_APP_ID
+  delete process.env.DANDANPLAY_APP_SECRET
+  const json = data => new Response(JSON.stringify(data))
+  globalThis.fetch = async url => {
+    const u = new URL(url)
+    if (u.hostname === 'search.bilibili.com') {
+      return new Response('<div class="media-card"><a class="text_ellipsis">风吹麦田</a>' +
+        '<div class="media-card-content-head-label">2026</div>' +
+        '<a href="//www.bilibili.com/bangumi/play/ep11"><button>1</button></a></div>')
+    }
+    if (u.pathname === '/pgc/view/web/season') return json({ code: 0, result: { episodes: [{ id: 11, title: '1', cid: 100 }] } })
+    if (u.pathname === '/x/v1/dm/list.so') return new Response('<i><d p="0,1,25,65535">哔哩弹幕</d><d p="1,1,25,123">重复项</d></i>')
+    if (u.hostname === 'api.so.360kan.com' && u.pathname === '/index') {
+      return json({ code: 0, data: { longData: { rows: [{
+        titleTxt: '风吹麦田', year: 2026, cat_id: 2, seriesSite: 'qq',
+        seriesPlaylinks: [1, 2].map(n => ({ url: 'https://v.qq.com/x/cover/album/v00000000' + n + '.html' }))
+      }] } } })
+    }
+    if (u.pathname.includes('/barrage/base/')) return json({ segment_index: { s: { segment_name: 'part' } } })
+    if (u.pathname.includes('/barrage/segment/')) return json({ barrage_list: [
+      { content: u.pathname.includes('2/part') ? '第二集弹幕' : '开场这一幕', time_offset: '0' },
+      { content: '重复项', time_offset: '1000' }
+    ] })
+    errors.push('意外请求 ' + u.hostname + u.pathname)
+    throw new Error('禁止联网')
+  }
   ipcMain.handle(IPC.parseResolve, (_, url) => ({
     ok: true, direct: true, url: pathToFileURL(join(__dirname, 'silence.wav')).href,
     danmu: url.includes('ep1') ? [{ text: '片源弹幕', time: 0, mode: 1, color: '#ffffff' }] : []
@@ -72,7 +97,6 @@ const renderer = `
   import Artplayer from 'artplayer'
   import { Player } from '@/pages/Player'
   import { useApp } from '@/store/useApp'
-  import { danmuTrackKey } from '@/utils/media'
   import '@/styles/pages.css'
   import '@/styles/tokens.css'
   import '@/styles/global.css'
@@ -107,25 +131,18 @@ const renderer = `
     input.dispatchEvent(new Event('input', { bubbles: true }))
   }
   const count = text => $('.danmu-count')?.textContent === text
-  const combined = () => count('片源 1 条 · 导入 4 条')
+  const combined = () => count('片源 1 条 · 腾讯视频、哔哩哔哩 3 条')
   const readOnly = () => {
-    check(Object.keys(window.api.danmu).sort().join(',') === 'clear,get,importFile', '只公开读取、导入和移除接口')
+    check(Object.keys(window.api.danmu).sort().join(',') === 'cancel,load,search', '只公开在线搜索、读取和取消接口')
     check(!$('.danmu-row input, .danmu-fullscreen input, .danmu-bar textarea'), '仅观看时不应有编辑框')
-    check(!$('.danmu-bar').textContent.includes('发送'), '仅观看时不应有发送入口')
+    check(!/发送|导入/.test($('.danmu-bar').textContent), '不能有发送或导入入口')
   }
   const visible = text => $('.tvbox-danmu')?.textContent.includes(text)
   const row = '.danmu-row '
   const video = () => $('video')
   window.steps = {
     async view() {
-      const key = danmuTrackKey(detail, 0, 0)
-      const other = structuredClone(detail)
-      other.lines[0].episodes[0].name = 'EP01'
-      other.lines[0].episodes[0].url = 'new.mp4'
-      check(key === danmuTrackKey(other, 0, 0), '同集换源')
-      other.vod_year = '2025'
-      check(key !== danmuTrackKey(other, 0, 0), '同名不同年份')
-      await wait(() => video()?.readyState >= 2 && visible('片源弹幕') && !$(row + '[title^="导入 XML"]').disabled, '载入点播')
+      await wait(() => video()?.readyState >= 2 && visible('片源弹幕'), '载入点播')
       video().pause()
       video().currentTime = 1
       await wait(() => !video().seeking, '定位')
@@ -135,8 +152,17 @@ const renderer = `
       await wait(() => !visible('片源弹幕'), '隐藏')
       $(row + '.switch').click()
       await wait(() => visible('片源弹幕'), '恢复显示')
-      $(row + 'button[title^="导入 XML"]').click()
-      await wait(() => combined() && visible('开场这一幕'), '导入文件')
+      $('.danmu-search-toggle').click()
+      await wait(() => $('.danmu-form'), '手动搜索')
+      check($('.danmu-form input').value === '风吹麦田', '自动填入片名')
+      $('.danmu-form button').click()
+      await wait(() => $('.danmu-candidates label:nth-child(2) input'), '展示匹配候选')
+      $('.danmu-candidates label:nth-child(2) input').click()
+      await wait(() => $('.danmu-line .btn-primary')?.textContent.includes('合并'), '多选')
+      $('.danmu-line .btn-primary').click()
+      await wait(() => combined() && visible('开场这一幕') && visible('哔哩弹幕'), '合并去重')
+      check($('.tvbox-danmu').textContent.split('重复项').length === 2, '相同弹幕仅显示一次')
+      readOnly()
       check($(row).scrollWidth <= $(row).clientWidth + 1, '窄窗口不应横向滚动')
     },
     async settings() {
@@ -167,19 +193,19 @@ const renderer = `
     async switchEpisode() {
       Artplayer.instances[0].fullscreenWeb = false
       $('.episode[title="第2集"]').click()
-      await wait(() => count('本集暂无弹幕') && video()?.readyState >= 2, '换集隔离')
+      await wait(() => count('腾讯视频 2 条') && video()?.readyState >= 2 && visible('第二集弹幕'), '换集隔离')
       check(!visible('片源弹幕') && !visible('开场这一幕'), '第二集不能有上集弹幕')
       $('.episode[title="第1集"]').click()
-      await wait(() => combined() && video()?.readyState >= 2, '本集重新打开')
-      video().pause()
-      video().currentTime = 1
-      await wait(() => visible('开场这一幕') && visible('片源弹幕'), '从磁盘恢复')
+      await wait(() => count('片源 1 条') && video()?.readyState >= 2 && visible('片源弹幕'), '片源优先')
+      check(!visible('第二集弹幕') && !visible('开场这一幕'), '换集不残留旧弹幕')
       check(document.querySelectorAll('.tvbox-danmu').length === 1, '重复渲染')
-      window.confirm = () => true
-      $(row + '[aria-expanded]').click()
-      await wait(() => $('.danmu-sources .btn'), '清除入口')
-      $('.danmu-sources .btn').click()
-      await wait(() => count('片源 1 条') && visible('片源弹幕') && !visible('开场这一幕'), '移除导入时保留片源弹幕')
+      $('.danmu-search-toggle').click()
+      await wait(() => $('.danmu-line input[type=checkbox]'), '自动匹配开关')
+      $('.danmu-line input[type=checkbox]').click()
+      $('.episode[title="第2集"]').click()
+      await wait(() => count('本集暂无弹幕') && video()?.readyState >= 2, '关闭自动匹配后换集')
+      await new Promise(resolve => setTimeout(resolve, 500))
+      check(!visible('第二集弹幕') && count('本集暂无弹幕'), '已关闭自动匹配')
       readOnly()
     }
   }
@@ -200,7 +226,6 @@ try {
   wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34)
   wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40)
   await writeFile(join(dir, 'silence.wav'), wav)
-  await writeFile(join(dir, 'demo.xml'), await readFile(join(root, 'samples/danmu-demo.xml')))
   await writeFile(join(dir, 'index.html'), '<!doctype html><meta charset="utf-8"><link href="test.css" rel="stylesheet"><div id="root" style="width:900px;margin:auto"></div><script src="test.js"></script>')
   const capture = process.argv.includes('--screenshots')
   const run = spawnSync(electron, [join(dir, 'main.cjs'), ...(capture ? ['--screenshots'] : [])], {
@@ -217,7 +242,7 @@ try {
   const report = await readFile(join(dir, 'report.txt'), 'utf8').catch(() => '未收到检查结果')
   assert.equal(run.status, 0, [report, run.error, run.stderr, run.stdout].filter(Boolean).join('\n'))
   assert.equal(report, 'OK')
-  console.log('点播弹幕仅观看、导入、开关、时间偏移、跳转、网页全屏、换集、恢复与移除测试通过，全程无网络请求。')
+  console.log('点播只读弹幕、自动搜索、手选合并、开关、时间偏移、跳转、网页全屏、换集及无导入入口检查通过。')
 } finally {
   assert.equal(dirname(await realpath(dir)), parent)
   assert.match(basename(dir), /^tvbox-danmu-player-[a-z0-9]+$/i)

@@ -4,7 +4,6 @@
 }
 
 .danmu-row,
-.danmu-sources,
 .danmu-options label {
   display: flex;
   align-items: center;
@@ -66,34 +65,98 @@
   font-variant-numeric: tabular-nums;
 }
 
-.danmu-sources {
-  border-top: 1px solid var(--border);
-  margin-top: var(--gap);
-  padding-top: var(--gap-s);
-  flex-wrap: wrap;
-  gap: 0 var(--gap);
-}
-
-.danmu-filename {
-  max-width: 76%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .danmu-warning {
   font-size: 12px;
   color: var(--warn);
+}
+
+.danmu-search {
+  display: grid;
+  gap: var(--gap-s);
+}
+
+.danmu-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(88px, 20%) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.danmu-form .input,
+.danmu-form .btn {
+  min-width: 0;
+  height: 30px;
+}
+
+.danmu-line,
+.danmu-line label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.danmu-line {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.danmu-search input[type='checkbox'] {
+  accent-color: var(--accent);
+  margin: 0;
+}
+
+.danmu-search label {
+  cursor: pointer;
+}
+
+.danmu-candidates {
+  max-height: 190px;
+  overflow: auto;
+  border-block: 1px solid var(--border);
+}
+
+.danmu-candidates label {
+  display: grid;
+  grid-template-columns: 14px 70px minmax(0, 1fr) 34px minmax(76px, 28%);
+  gap: 8px;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 6px;
+}
+
+.danmu-candidates label:hover {
+  background: var(--bg-hover);
+}
+
+.danmu-candidates label:has(:checked) {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.danmu-title,
+.danmu-episode {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.danmu-title {
+  font-weight: 500;
+  color: var(--text);
 }
 
 @container (max-width: 920px) {
   .danmu-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-@container (max-width: 470px) {
-  .danmu-options { grid-template-columns: 1fr; }
+@container (max-width: 420px) {
   .danmu-row { flex-wrap: wrap; }
   .danmu-count { order: 1; flex-basis: 100%; }
-  .danmu-row > .btn[aria-expanded] { margin-left: auto; }
+  .danmu-row > .btn-ghost { margin-left: auto; }
+}
+
+@container (max-width: 440px) {
+  .danmu-options { grid-template-columns: 1fr; }
 }
 
 .danmu-fullscreen {

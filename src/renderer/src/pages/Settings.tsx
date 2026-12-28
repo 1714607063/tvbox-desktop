@@ -676,6 +676,18 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
             />
             <div className="field-hint">部分站点会校验 UA，异常时可以先恢复默认</div>
           </div>
+          <div className="field general-danmu">
+            <label htmlFor="general-danmu">弹弹play 兼容服务（可选）</label>
+            <input
+              id="general-danmu" className="input" type="url" autoComplete="off"
+              placeholder="留空使用国内平台直连，也可填写 https://example.com/服务路径"
+              value={draft.danmuApi ?? ''}
+              onChange={(e) => setDraft({ ...draft, danmuApi: e.target.value.trim() })}
+            />
+            <div className="field-hint">
+              填写后，搜索弹幕时也会向此服务查询片名和集号。地址保存在本机，请使用信任的服务。
+            </div>
+          </div>
         </div>
 
         <div className="general-player">

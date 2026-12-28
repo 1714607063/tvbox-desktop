@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '@shared/ipc'
-import type { DanmuTrack } from '@shared/danmu'
+import type { DanmuOnlineTrack, DanmuQuery, DanmuSearchResult } from '@shared/danmu'
 import type { UpdateAsset, UpdateInfo } from '@shared/update'
 import type {
   AiFrame,
@@ -176,9 +176,11 @@ const api = {
   },
 
   danmu: {
-    get: (key: string): Promise<DanmuTrack> => ipcRenderer.invoke(IPC.danmuGet, key),
-    importFile: (key: string): Promise<DanmuTrack | null> => ipcRenderer.invoke(IPC.danmuImportFile, key),
-    clear: (key: string): Promise<DanmuTrack> => ipcRenderer.invoke(IPC.danmuClear, key)
+    search: (id: string, query: DanmuQuery): Promise<DanmuSearchResult> =>
+      ipcRenderer.invoke(IPC.danmuSearch, id, query),
+    load: (id: string, choices: string[], merge: boolean): Promise<DanmuOnlineTrack> =>
+      ipcRenderer.invoke(IPC.danmuLoad, id, choices, merge),
+    cancel: (id: string): Promise<void> => ipcRenderer.invoke(IPC.danmuCancel, id)
   },
 
   parse: {

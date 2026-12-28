@@ -9,6 +9,7 @@ export const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
 
 export interface RequestOptions {
+  signal?: AbortSignal
   /** 站点级 / 全局规则合并后的请求头 */
   header?: Record<string, string>
   timeout?: number
@@ -76,7 +77,7 @@ export async function request(url: string, options: RequestOptions = {}): Promis
       headers,
       body: options.body,
       redirect: options.redirect ?? 'follow',
-      signal: controller.signal
+      signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     })
     const chunks: Uint8Array[] = []
     let size = 0
@@ -100,6 +101,7 @@ export async function request(url: string, options: RequestOptions = {}): Promis
     }
     return { ok: res.ok, status: res.status, finalUrl: res.url || url, headers: flatHeaders, buffer }
   } catch (err) {
+    options.signal?.throwIfAborted()
     const e = err as Error
     if (e.name === 'AbortError') throw new Error(`请求超时（${timeoutMs / 1000}s）`)
     throw new Error(e.message || '网络请求失败', { cause: e.cause })

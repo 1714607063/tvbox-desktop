@@ -1,10 +1,14 @@
-import { app, type BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { app, type BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { join } from 'node:path'
 import { IPC } from '@shared/ipc'
-import { createDanmuStore } from './services/danmu'
+import type { DanmuQuery } from '@shared/danmu'
+import { createDanmuOnline } from './services/danmuOnline'
+import { getSettings } from './services/settings'
 
 export function registerDanmuIpc(getWindow: () => BrowserWindow | null): void {
-  const danmu = createDanmuStore(join(app.getPath('userData'), 'danmu'))
+  const online = createDanmuOnline(join(app.getPath('userData'), 'danmu', 'cache'))
+  let pending = ''
+  let owner: BrowserWindow | null = null
   function danmuOwner({ sender, senderFrame }: IpcMainInvokeEvent): BrowserWindow {
     const mainWindow = getWindow()
     if (!mainWindow || mainWindow.webContents !== sender || sender.mainFrame !== senderFrame) {
@@ -12,22 +16,31 @@ export function registerDanmuIpc(getWindow: () => BrowserWindow | null): void {
     }
     return mainWindow
   }
-  ipcMain.handle(IPC.danmuGet, (event, key: string) => {
-    danmuOwner(event)
-    return danmu.get(key)
+  ipcMain.handle(IPC.danmuSearch, async (event, id: string, query: DanmuQuery) => {
+    const win = danmuOwner(event)
+    if (owner !== win) {
+      owner = win
+      win.once('closed', () => {
+        if (owner === win) {
+          online.cancel()
+          owner = null
+          pending = ''
+        }
+      })
+    }
+    pending = id
+    const settings = await getSettings()
+    if (pending !== id) return { choices: [], recommended: [], warnings: [] }
+    return online.search(id, query, settings.danmuApi ?? '')
   })
-  ipcMain.handle(IPC.danmuImportFile, async (event, key: string) => {
-    // 仅打开经用户选择的文件，不接收渲染进程传入的路径。
-    const result = await dialog.showOpenDialog(danmuOwner(event), {
-      title: '导入本集弹幕',
-      filters: [{ name: '弹幕文件', extensions: ['xml', 'json'] }],
-      properties: ['openFile']
-    })
-    if (result.canceled || !result.filePaths[0]) return null
-    return danmu.importFile(key, result.filePaths[0])
-  })
-  ipcMain.handle(IPC.danmuClear, (event, key: string) => {
+  ipcMain.handle(IPC.danmuLoad, (event, id: string, ids: string[], merge: boolean) => {
     danmuOwner(event)
-    return danmu.clear(key)
+    pending = ''
+    return online.load(id, ids, merge === true)
+  })
+  ipcMain.handle(IPC.danmuCancel, (event, id: string) => {
+    danmuOwner(event)
+    if (pending === id) pending = ''
+    online.cancel(id)
   })
 }

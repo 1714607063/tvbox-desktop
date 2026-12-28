@@ -375,7 +375,8 @@
   gap: 10px;
 }
 
-.general-user-agent {
+.general-user-agent,
+.general-danmu {
   grid-column: 1 / -1;
 }
 

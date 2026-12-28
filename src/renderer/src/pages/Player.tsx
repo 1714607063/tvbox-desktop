@@ -9,7 +9,7 @@ import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/icons'
 import { detailKey, findSourceGroup, useApp } from '@/store/useApp'
 import { createArt } from '@/utils/artplayer'
-import { danmuTrackKey, isDirectMedia, pickPlayableLine, pickSourceEpisode } from '@/utils/media'
+import { isDirectMedia, pickPlayableLine, pickSourceEpisode } from '@/utils/media'
 
 interface SelectedSource {
   route: Location
@@ -73,12 +73,6 @@ export function Player(): JSX.Element {
   const playbackKey = JSON.stringify([siteKey, vodId, lineIndex, epIndex, episode?.url])
   const activePlayback = playback?.key === playbackKey ? playback : undefined
   const mediaUrl = activePlayback?.url ?? episode?.url ?? ''
-  // 原地换源仍是同一集，沿用进入播放页时的本地弹幕。
-  const trackKey = useMemo(
-    () => initialDetail ? danmuTrackKey(initialDetail, Number(params.lineIndex) || 0, Number(params.epIndex) || 0) : '',
-    [initialDetail, params.lineIndex, params.epIndex]
-  )
-
   const referer = useMemo(() => {
     const api = site?.api ?? ''
     if (!/^https?:\/\//i.test(api)) return undefined
@@ -385,9 +379,15 @@ export function Player(): JSX.Element {
             ) : null}
           </div>
 
-          {trackKey && (
-            <DanmuBar key={trackKey} trackKey={trackKey} art={activePlayback?.art} embedded={activePlayback?.danmu} />
-          )}
+          {/* 原地换源沿用本集的弹幕，导航到其他集时取消并重查。 */}
+          <DanmuBar
+            key={route.key} art={activePlayback?.art} embedded={activePlayback?.danmu}
+            query={{
+              title: initialDetail?.vod_name ?? detail.vod_name,
+              year: initialDetail?.vod_year ?? detail.vod_year,
+              episode: initialDetail?.lines[Number(params.lineIndex) || 0]?.episodes[Number(params.epIndex) || 0]?.name ?? episode.name
+            }}
+          />
 
           {!resolving && resolveNote ? (
             <div className="player-note">

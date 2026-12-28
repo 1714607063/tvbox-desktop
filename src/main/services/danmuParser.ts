@@ -3,7 +3,7 @@ import type { DanmuItem } from '@shared/danmu'
 
 export const MAX_DANMU_BYTES = 8 * 1024 * 1024
 export const MAX_DANMU_COUNT = 50_000
-export const MAX_IMPORTED_TEXT = 500
+export const MAX_DANMU_TEXT = 500
 
 function number(value: unknown): number {
   if (typeof value === 'number') return value
@@ -27,7 +27,7 @@ function item(at: unknown, value: unknown, rgb: unknown, mode: DanmuItem['mode']
   const time = number(at)
   if (!Number.isFinite(time) || time < 0 || typeof value !== 'string') return
   const text = cleanDanmuText(value)
-  if (!text || text.length > MAX_IMPORTED_TEXT) return
+  if (!text || text.length > MAX_DANMU_TEXT) return
   return { time, text, mode, color: color(rgb) }
 }
 
@@ -54,7 +54,7 @@ function limit(count: number): void {
 
 /** 仅解析已取得的文本，不访问地址、不加载外部实体，也不转发原始样式或 HTML。 */
 export function parseDanmu(text: string): DanmuItem[] {
-  if (Buffer.byteLength(text, 'utf8') > MAX_DANMU_BYTES) throw new Error('弹幕文件不能超过 8 MiB')
+  if (Buffer.byteLength(text, 'utf8') > MAX_DANMU_BYTES) throw new Error('弹幕数据不能超过 8 MiB')
   const body = text.trim()
   const items: DanmuItem[] = []
   if (body.startsWith('<')) {
@@ -77,7 +77,7 @@ export function parseDanmu(text: string): DanmuItem[] {
     try {
       data = JSON.parse(body)
     } catch {
-      throw new Error('无法解析弹幕，请选择 XML 或 JSON 文件')
+      throw new Error('无法解析弹幕数据')
     }
     const entries = Array.isArray(data) ? data :
       data?.comments ?? data?.danmu ?? data?.danmaku ?? data?.danmuku ?? data?.data

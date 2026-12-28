@@ -393,6 +393,8 @@ export interface AppSettings {
   siteSort: SiteSortMode
   /** 手动测速后停用本次测试失败的影视源 */
   autoDisableSites: boolean
+  /** 留空时使用内置直连，填入后也会搜索这个弹弹play兼容服务。 */
+  danmuApi?: string
   externalPlayer: ExternalPlayerConfig
   window: { width: number; height: number }
   /** AI 剧情总结（DeepSeek） */
