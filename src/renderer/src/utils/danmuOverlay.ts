@@ -13,12 +13,35 @@ const SCROLL_SECONDS = 8
 const FIXED_SECONDS = 4
 const MAX_VISIBLE = 72
 const PADDING = 8
+const GAP = 18
 
-interface Active {
+interface Motion {
   item: DanmuItem
+  spanWidth: number
+  speed: number
+  duration: number
+}
+
+interface Active extends Motion {
   node: HTMLSpanElement
   lane: number
-  spanWidth: number
+}
+
+// 同秒、等长的弹幕也略微错开。速度只由文字和画面尺寸决定，拖动后仍在原来的位置。
+function scrollDuration(text: string): number {
+  let hash = 0
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619)
+  return SCROLL_SECONDS - ((hash >>> 0) % 801) / 1000
+}
+
+function canShareLane(a: Motion, b: Motion, origin: number): boolean {
+  if (a.item.mode || b.item.mode) return false
+  const first = a.item.time < b.item.time ? a : b
+  const next = first === a ? b : a
+  const delta = next.item.time - first.item.time
+  // 两条弹幕匀速移动，检查后一条入场和前一条离场时的间距即可避免追尾。
+  return delta * first.speed >= first.spanWidth + GAP &&
+    origin - (first.duration - delta) * next.speed >= GAP
 }
 
 // 二分定位当前播放时间之后的第一条，跳转时只需恢复仍在画面内的弹幕。
@@ -44,6 +67,7 @@ export function createDanmuOverlay(video: HTMLVideoElement, host: HTMLElement) {
   // ArtPlayer 全屏时会移动播放器本身。把弹幕放在内部，始终在控件下方。
   const mount = host.querySelector('.art-danmuku') ?? host
   mount.append(layer)
+  const measure = document.createElement('canvas').getContext('2d')
 
   let options: DanmuOptions = { enabled: true, opacity: 0.9, fontSize: 22, area: 0.5, offset: 0 }
   let items: DanmuItem[] = []
@@ -69,11 +93,11 @@ export function createDanmuOverlay(video: HTMLVideoElement, host: HTMLElement) {
       cursor = upperBound(items, now - SCROLL_SECONDS)
     }
     lastTime = now
-    const speed = (width + PADDING) / SCROLL_SECONDS
+    const origin = width + PADDING
     const tails: (Active | undefined)[] = []
     active = active.filter(entry => {
       const { node, item, lane } = entry
-      if (now - item.time >= (item.mode ? FIXED_SECONDS : SCROLL_SECONDS)) {
+      if (now - item.time >= entry.duration) {
         node.remove()
         return false
       }
@@ -88,16 +112,16 @@ export function createDanmuOverlay(video: HTMLVideoElement, host: HTMLElement) {
     const pending = restoring ? items.slice(start, end).sort((a, b) => b.time - a.time) : undefined
     for (let i = start; i < end && active.length < MAX_VISIBLE; i++) {
       const item = pending ? pending[i - start] : items[i]
-      if (now - item.time >= (item.mode ? FIXED_SECONDS : SCROLL_SECONDS)) continue
-      // 所有滚动弹幕右边缘同速移动。为新文字保留足够的宽度，无需逐条强制浏览器回流。
-      const spanWidth = Math.min(width, Math.ceil((item.text.length + 1) * options.fontSize * 1.1))
+      const duration = item.mode ? FIXED_SECONDS : scrollDuration(item.text)
+      if (now - item.time >= duration) continue
+      const textWidth = measure?.measureText(item.text).width ?? item.text.length * options.fontSize
+      const spanWidth = Math.min(width, Math.ceil(textWidth) + 2)
+      const motion = { item, spanWidth, duration, speed: (origin + spanWidth) / duration }
       let lane = -1
       for (let n = 0; n < lines; n++) {
         const row = item.mode === 2 ? lines - 1 - n : n
         const tail = tails[row]
-        // 右边缘同速移动，相邻两条之间必须能容纳较晚出现的那条。
-        if (!tail || (!item.mode && !tail.item.mode &&
-            Math.abs(item.time - tail.item.time) * speed >= (restoring ? tail.spanWidth : spanWidth) + 18)) {
+        if (!tail || canShareLane(tail, motion, origin)) {
           lane = row
           break
         }
@@ -120,16 +144,16 @@ export function createDanmuOverlay(video: HTMLVideoElement, host: HTMLElement) {
         node.style.left = '50%'
         node.style.transform = 'translateX(-50%)'
       } else {
-        node.style.right = PADDING + 'px'
+        node.style.left = '0'
       }
       layer.append(node)
-      const entry = { item, node, lane, spanWidth }
+      const entry = { ...motion, node, lane }
       tails[lane] = entry
       active.push(entry)
     }
     if (restoring) active.sort((a, b) => a.item.time - b.item.time)
-    for (const { item, node } of active) {
-      if (!item.mode) node.style.transform = `translate3d(${(item.time - now) * speed}px,0,0)`
+    for (const { item, node, speed } of active) {
+      if (!item.mode) node.style.transform = `translate3d(${origin - (now - item.time) * speed}px,0,0)`
     }
   }
 
@@ -159,6 +183,10 @@ export function createDanmuOverlay(video: HTMLVideoElement, host: HTMLElement) {
     layer.style.fontSize = options.fontSize + 'px'
     layer.style.lineHeight = lineHeight + 'px'
     layer.style.opacity = String(options.opacity)
+    if (measure) {
+      const style = getComputedStyle(layer)
+      measure.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+    }
     reset()
     sync()
   }

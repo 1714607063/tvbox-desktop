@@ -32,7 +32,10 @@ function player(t, slot = true) {
   const video = Object.assign(new EventTarget(), { paused: true, ended: false, currentTime: 0, playbackRate: 1 })
   let resize, sequence = 0
   const globals = {
-    document: { createElement: () => new Element() },
+    document: { createElement: tag => tag === 'canvas' ? { getContext: () => ({
+      measureText(text) { return { width: text.length * parseFloat(this.font.split(' ')[1]) } }
+    }) } : new Element() },
+    getComputedStyle: el => ({ ...el.style, fontWeight: '600', fontFamily: 'sans-serif' }),
     requestAnimationFrame(callback) { frames.set(++sequence, callback); return sequence },
     cancelAnimationFrame(id) { frames.delete(id) },
     ResizeObserver: class {
@@ -75,13 +78,49 @@ test('按时间排序，在对应时刻显示弹幕，普通文本不会解析�
   assert.equal(layer.attributes['aria-hidden'], 'true')
   assert.match(layer.style.cssText, /pointer-events:\s*none/)
   assert.equal(layer.children[0].style.color, '#ffee77')
-  assert.equal(layer.children[0].style.right, '8px')
+  assert.equal(layer.children[0].style.right, undefined)
   seek(41)
   assert.deepEqual(texts(), ['以后'])
   seek(0)
   assert.deepEqual(texts(), ['过去'])
   overlay.setItems([])
   assert.deepEqual(texts(), [])
+})
+
+const left = node => Number(node.style.transform.match(/translate3d\(([-\d.]+)px/)[1])
+
+test('同秒弹幕从首字入场，长短文字与等长文字自然错开，跳转后位置不变', t => {
+  const { overlay, layer, seek, texts } = player(t)
+  overlay.setItems([item(2, '短句'), item(2, '同一秒的另一条长弹幕'), item(2, '好看')])
+  seek(1.999)
+  assert.deepEqual(texts(), [])
+  seek(2)
+  assert.equal(layer.children.length, 3)
+  assert.ok(layer.children.every(node => left(node) === 792))
+  seek(5)
+  const positions = layer.children.map(left)
+  assert.ok(positions[1] < positions[0])
+  assert.notEqual(positions[0], positions[2])
+  const right = layer.children.map(node => left(node) + parseFloat(node.style.maxWidth))
+  assert.ok(Math.abs(right[1] - right[0]) > 50)
+  seek(20)
+  seek(5)
+  assert.deepEqual(layer.children.map(left), positions)
+})
+
+test('同轨长弹幕不能追上前面的短弹幕，恢复时倒序分轨也不重叠', t => {
+  const { overlay, layer, seek } = player(t)
+  const rows = [item(0, '短'), item(1, '这一条很长会追上前一条短弹幕')]
+  overlay.setItems(rows)
+  seek(1)
+  const lanes = () => layer.children.map(node => node.style.top)
+  assert.equal(new Set(lanes()).size, 2)
+  seek(20)
+  seek(4)
+  assert.equal(new Set(lanes()).size, 2)
+  overlay.setItems([item(0, '短'), item(3, '后续')])
+  assert.equal(layer.children.length, 2)
+  assert.equal(new Set(lanes()).size, 1)
 })
 
 test('倍速、缓冲、暂停和恢复始终以视频时间为准，拖动后恢复相同位置', t => {

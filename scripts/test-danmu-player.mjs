@@ -36,7 +36,7 @@ const main = `
         '<a href="//www.bilibili.com/bangumi/play/ep11"><button>1</button></a></div>')
     }
     if (u.pathname === '/pgc/view/web/season') return json({ code: 0, result: { episodes: [{ id: 11, title: '1', cid: 100 }] } })
-    if (u.pathname === '/x/v1/dm/list.so') return new Response('<i><d p="0,1,25,65535">哔哩弹幕</d><d p="1,1,25,123">重复项</d></i>')
+    if (u.pathname === '/x/v1/dm/list.so') return new Response('<i><d p="0,1,25,65535">哔哩弹幕</d><d p="0.625,1,25,123">重复项</d></i>')
     if (u.hostname === 'api.so.360kan.com' && u.pathname === '/index') {
       return json({ code: 0, data: { longData: { rows: [{
         titleTxt: '风吹麦田', year: 2026, cat_id: 2, seriesSite: 'qq',
@@ -47,7 +47,7 @@ const main = `
     if (u.pathname.includes('/barrage/segment/')) return json({ barrage_list: [
       { content: u.pathname.includes('2/part') ? '第二集弹幕' : '开场这一幕', time_offset: '625',
         content_style: JSON.stringify({ color: 'ffffff', gradient_colors: ['FDA742', 'FBF076'] }) },
-      { content: '重复项', time_offset: '1000' }
+      { content: '重复项', time_offset: '625' }
     ] })
     errors.push('意外请求 ' + u.hostname + u.pathname)
     throw new Error('禁止联网')
@@ -160,7 +160,8 @@ const renderer = `
     check(!/发送|导入/.test($('.danmu-bar').textContent), '不能有发送或导入入口')
   }
   const visible = text => $('.tvbox-danmu')?.textContent.includes(text)
-  const danmuStyle = text => getComputedStyle([...document.querySelectorAll('.tvbox-danmu span')].find(node => node.textContent === text))
+  const danmuNode = text => [...document.querySelectorAll('.tvbox-danmu span')].find(node => node.textContent === text)
+  const danmuStyle = text => getComputedStyle(danmuNode(text))
   const checkEpisodes = (episode, total) => {
     const input = $('.danmu-form input:nth-child(2)')
     check(input?.readOnly && input.value === '第0' + episode + '集', '集号应跟随播放器')
@@ -200,8 +201,11 @@ const renderer = `
       await wait(() => !video().seeking && !visible('开场这一幕') && visible('哔哩弹幕'), '不能提前显示 625 毫秒的弹幕')
       video().currentTime = 0.625
       await wait(() => !video().seeking && visible('开场这一幕'), '在 625 毫秒显示弹幕')
-      video().currentTime = 1
-      await wait(() => !video().seeking && visible('重复项'), '恢复到一秒')
+      video().currentTime = 3
+      await wait(() => !video().seeking && visible('重复项'), '同一时刻的长短弹幕')
+      const long = danmuNode('开场这一幕').getBoundingClientRect()
+      const short = danmuNode('重复项').getBoundingClientRect()
+      check(Math.abs(long.right - short.right) > 12 && long.top !== short.top, '同秒弹幕不强制右对齐且不重叠')
       readOnly()
       check($(row).scrollWidth <= $(row).clientWidth + 1, '窄窗口不应横向滚动')
     },
