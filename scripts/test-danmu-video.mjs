@@ -78,6 +78,25 @@ test('腾讯去重校验分段路径，忽略单段失败，按毫秒排序并�
   assert.ok(calls.slice(1).every(url => url.startsWith('https://dm.video.qq.com/barrage/segment/i0032qxbi2v/')))
 })
 
+test('腾讯分段使用全片毫秒数，兼容渐变色、相同双色、无效色回退及数值色', async t => {
+  http(t, url => url.includes('/base/') ? { segment_index: [{ segment_start: 450000, segment_name: 'part' }] } : {
+    barrage_list: [
+      { time_offset: '450123', content: '渐变', content_style: JSON.stringify({ color: 'ffffff', gradient_colors: ['FDA742', 'FBF076'] }) },
+      { time_offset: 450456, content: '单色', content_style: { gradient_colors: ['FF1964', '#ff1964'] } },
+      { time_offset: 452000, content: '回退', content_style: { gradient_colors: ['url(x)'], color: '123456' } },
+      { time_offset: 453000, content: '备用', content_style: { gradient_colors: ['', '00ffff'] } },
+      { time_offset: 454000, content: '整数', color: 65280 }
+    ]
+  })
+  assert.deepEqual(await read('qq'), [
+    { time: 450.123, text: '渐变', mode: 0, color: '#fda742', endColor: '#fbf076' },
+    { time: 450.456, text: '单色', mode: 0, color: '#ff1964' },
+    { time: 452, text: '回退', mode: 0, color: '#123456' },
+    { time: 453, text: '备用', mode: 0, color: '#00ffff' },
+    { time: 454, text: '整数', mode: 0, color: '#00ff00' }
+  ])
+})
+
 test('爱奇艺播放页编号、五分钟桶、zlib/gzip、实体与 CDATA', async t => {
   const calls = http(t, url => {
     if (url.includes('/baseinfo/')) return { data: { durationSec: 600, displayBarrage: true } }
@@ -124,6 +143,21 @@ test('芒果 TV 按分钟加载官方 CDN，非官方地址只回退到固定平
   assert.deepEqual(await read('mgtv'), expected)
   assert.equal(calls.at(-1), 'https://galaxy.bz.mgtv.com/rdbarrage?vid=9574658&cid=342994&time=60000')
   assert.ok(!calls.some(url => url.includes('.example')))
+})
+
+test('芒果保留时间精度和左右双色，缺色时用白色', async t => {
+  http(t, url => {
+    if (url.includes('/video/info')) return { data: { info: { time: '00:10' } } }
+    if (url.includes('/getctlbarrage')) return {}
+    return { data: { items: [
+      { time: 4123, content: '渐变', v2_color: { color_left: { r: 255, g: 0, b: 1 }, color_right: { r: 0, g: 2, b: 255 } } },
+      { time: 5123, content: '默认' }
+    ] } }
+  })
+  assert.deepEqual(await read('mgtv'), [
+    { time: 4.123, text: '渐变', mode: 0, color: '#ff0001', endColor: '#0002ff' },
+    { time: 5.123, text: '默认', mode: 0, color: '#ffffff' }
+  ])
 })
 
 test('控制并发和总分段数，超量弹幕均匀保留首尾时间', async t => {

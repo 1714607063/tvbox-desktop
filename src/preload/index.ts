@@ -115,10 +115,12 @@ const api = {
   search: {
     run: (wd: string, options?: SearchOptions): Promise<SearchResponse> =>
       ipcRenderer.invoke(IPC.searchRun, wd, options),
-    cancel: (): Promise<void> => ipcRenderer.invoke(IPC.searchCancel),
+    cancel: (playerRequestId?: string): Promise<void> => ipcRenderer.invoke(IPC.searchCancel, playerRequestId),
     /** 订阅进度事件，返回取消订阅的函数 */
-    onProgress: (cb: (progress: SearchProgress) => void): (() => void) => {
-      const listener = (_e: unknown, progress: SearchProgress): void => cb(progress)
+    onProgress: (cb: (progress: SearchProgress) => void, playerRequestId?: string): (() => void) => {
+      const listener = (_e: unknown, progress: SearchProgress): void => {
+        if (progress.playerRequestId === playerRequestId) cb(progress)
+      }
       ipcRenderer.on(IPC.searchProgress, listener)
       return () => {
         ipcRenderer.removeListener(IPC.searchProgress, listener)

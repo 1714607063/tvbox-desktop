@@ -3,7 +3,7 @@ import { unzip } from 'node:zlib'
 import { load } from 'cheerio'
 import type { DanmuCandidate, DanmuItem } from '@shared/danmu'
 import { getBytes, getJson } from './danmuHttp'
-import { cleanDanmuText, MAX_DANMU_BYTES, MAX_DANMU_COUNT, MAX_DANMU_TEXT } from './danmuParser'
+import { danmuColor, danmuItem, MAX_DANMU_BYTES, MAX_DANMU_COUNT } from './danmuParser'
 
 const decompress = promisify(unzip)
 const MiB = 1024 * 1024
@@ -17,12 +17,13 @@ function number(value: unknown): number {
   return typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
 }
 
-function append(items: DanmuItem[], time: number, raw: unknown, rgb: unknown, position: number): void {
-  if (!Number.isFinite(time) || time < 0 || time > 86400 || typeof raw !== 'string') return
-  const text = cleanDanmuText(raw)
-  if (!text || text.length > MAX_DANMU_TEXT) return
-  const color = typeof rgb === 'string' && /^#?[\da-f]{6}$/i.test(rgb) ? '#' + rgb.slice(-6).toLowerCase() : '#ffffff'
-  items.push({ time, text, color, mode: position === 1 || position === 2 ? position : 0 })
+// 各分段中的时间都相对整集开头，腾讯和芒果用毫秒，爱奇艺用秒。分段起点不再累加。
+function append(
+  items: DanmuItem[], time: number, raw: unknown, position: number, color: string | undefined, endColor?: string
+): void {
+  if (time > 86400) return
+  const item = danmuItem(time, raw, color, position === 1 || position === 2 ? position : 0, endColor)
+  if (item) items.push(item)
 }
 
 function sample<T>(list: T[], max: number): T[] {
@@ -77,8 +78,10 @@ function qqSegment(bytes: Buffer): DanmuItem[] {
     if (typeof style === 'string') {
       try { style = style ? JSON.parse(style) : null } catch { style = null }
     }
-    append(items, number(row?.time_offset) / 1000, row?.content,
-      style?.gradient_colors?.[0] ?? style?.color, number(style?.position) - 1)
+    const gradient = Array.isArray(style?.gradient_colors) ? style.gradient_colors : []
+    const end = danmuColor(gradient[1])
+    const color = danmuColor(gradient[0]) ?? end ?? danmuColor(style?.color) ?? danmuColor(row?.color)
+    append(items, number(row?.time_offset) / 1000, row?.content, number(style?.position) - 1, color, end)
   }
   return items
 }
@@ -118,7 +121,7 @@ async function iqiyiSegment(bytes: Buffer): Promise<DanmuItem[]> {
     if (body.length > 8 * 1024) continue
     // 创建独立字符串，避免保存的短评引用整段解压后的 XML。
     const text = /[<&]/.test(body) ? load(body, { xml: true }).text() : Buffer.from(body).toString()
-    append(items, number(field('showTime')), text, field('color'), number(field('position')))
+    append(items, number(field('showTime')), text, number(field('position')), danmuColor(field('color')))
   }
   return items
 }
@@ -141,11 +144,10 @@ function mangoSegment(bytes: Buffer): DanmuItem[] {
   if (!Array.isArray(rows) || rows.length > MAX_DANMU_COUNT) throw new Error('芒果 TV 弹幕格式异常')
   const items: DanmuItem[] = []
   for (const row of rows) {
-    const rgb = row?.v2_color?.color_left
-    const channels = [rgb?.r, rgb?.g, rgb?.b]
-    const color = channels.every(c => Number.isInteger(c) && c >= 0 && c <= 255)
-      ? channels.map(c => c.toString(16).padStart(2, '0')).join('') : row?.v2_color
-    append(items, number(row?.time) / 1000, row?.content, color, number(row?.v2_position))
+    const style = row?.v2_color
+    const end = danmuColor(style?.color_right)
+    const color = danmuColor(style?.color_left) ?? end ?? danmuColor(style) ?? danmuColor(row?.color)
+    append(items, number(row?.time) / 1000, row?.content, number(row?.v2_position), color, end)
   }
   return items
 }

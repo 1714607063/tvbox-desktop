@@ -189,6 +189,59 @@ test('聚合搜索、首页、分类和详情共用 XML、JSON、T4 协议', asy
   assert.equal(detail.lines[0].episodes[1].url, origin + '/ep2.m3u8')
   assert.equal((await api.getVodDetail('json','42')).lines[0].episodes[0].url, origin + '/film.mp4')
 })
+
+async function searchWithProgress(wd, playerRequestId) {
+  const progress = []
+  const response = await api.searchAll(wd, { playerRequestId, concurrency: 1 }, (result, done, total) => {
+    progress.push([result.siteKey, done, total])
+  })
+  assert.equal(response.wd, wd)
+  assert.equal(response.total, 3)
+  assert.deepEqual(progress, response.results.map((r, i) => [r.siteKey, i + 1, response.total]))
+  for (const result of response.results) assert.equal(result.ok, true, result.message)
+  return response.results.map(r => r.siteKey).sort()
+}
+
+const searchSites = ['json', 't4', 'xml']
+test('同一关键词的前台搜索与播放页找片源同时完成，进度分别汇总', async () => {
+  const results = await Promise.all([
+    searchWithProgress('同一关键词'), searchWithProgress('同一关键词', 'player-shared')
+  ])
+  assert.deepEqual(results, [searchSites, searchSites])
+})
+
+for (const cancelPlayer of [false, true]) {
+  const label = cancelPlayer ? '播放页' : '前台'
+  test('取消' + label + '搜索时丢弃在途结果，不影响另一边继续查站点', async () => {
+    const id = 'player-cancel-' + label
+    const cancelled = '取消' + label
+    // 等首个请求到达回环服务再取消，确保覆盖在途结果，避免依靠定时器猜测时机。
+    const cancel = req => {
+      if (new URL(req.url, origin).searchParams.get('wd') === cancelled) {
+        api.cancelSearch(cancelPlayer ? id : undefined)
+      }
+    }
+    server.on('request', cancel)
+    try {
+      const results = await Promise.all([
+        searchWithProgress(cancelPlayer ? '继续前台' : cancelled),
+        searchWithProgress(cancelPlayer ? cancelled : '继续播放页', id)
+      ])
+      assert.deepEqual(results, cancelPlayer ? [searchSites, []] : [[], searchSites])
+      assert.equal(calls.filter(c => c.q.wd === cancelled).length, 1)
+    } finally {
+      server.off('request', cancel)
+    }
+  })
+}
+
+test('播放页新查询替换旧查询，旧 ID 的延迟取消不影响新查询', async () => {
+  const previous = searchWithProgress('上一部', 'player-old')
+  const current = searchWithProgress('下一部', 'player-current')
+  api.cancelSearch('player-old')
+  assert.deepEqual(await Promise.all([previous, current]), [[], searchSites])
+})
+
 test('T4 和站点解析器返回真实地址，敏感请求头只限同一窗口和精确播放地址', async () => {
   const detail = await api.getVodDetail('t4','42')
   const result = await api.resolvePlayUrl(detail.lines[0].episodes[0].url,{siteKey:'t4',flag:'cdn'})

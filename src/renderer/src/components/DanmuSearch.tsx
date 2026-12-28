@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   DANMU_PLATFORMS, type DanmuChoice, type DanmuItem, type DanmuQuery, type DanmuSearchResult
 } from '@shared/danmu'
+import { filterDanmuEpisode } from '@shared/danmuMatch'
 import { Icon } from './icons'
 
 interface OnlineState {
@@ -24,7 +25,6 @@ export function useDanmuSearch(query: DanmuQuery, enabled: boolean, shouldAuto: 
   const [status, setStatus] = useState('')
   const [warnings, setWarnings] = useState<string[]>([])
   const [title, setTitle] = useState(query.title)
-  const [episode, setEpisode] = useState(query.episode)
   const current = useRef('')
   const attempted = useRef(false)
 
@@ -76,24 +76,28 @@ export function useDanmuSearch(query: DanmuQuery, enabled: boolean, shouldAuto: 
     setOnline({ items: data.items, labels: used.map(c => DANMU_PLATFORMS[c.platform]) })
   }, [])
 
-  const search = useCallback((input: DanmuQuery, auto: boolean) => {
+  const search = useCallback((keyword: string, auto: boolean) => {
     void run(async id => {
       setPhase('search')
       setResults(noResults)
       setSelected([])
-      const data = await window.api.danmu.search(id, input)
+      const data = await window.api.danmu.search(id, {
+        title: keyword, episode: query.episode, year: keyword === query.title ? query.year : ''
+      })
       if (current.current !== id) return
-      setResults(data)
-      if (!data.choices.length) {
-        setStatus(data.warnings.length ? '未找到可用弹幕源' : input.episode ? '未找到对应分集，可清空集号再搜' : '未找到匹配的影片')
-      } else if (auto && data.recommended.length) {
-        await load(id, data.choices, data.recommended, false)
+      const choices = filterDanmuEpisode(query.episode, data.choices)
+      const recommended = data.recommended.filter(id => choices.some(c => c.id === id))
+      setResults({ choices, recommended, warnings: data.warnings })
+      if (!choices.length) {
+        setStatus(data.warnings.length ? '未找到可用弹幕源' : '未找到本集弹幕')
+      } else if (auto && recommended.length) {
+        await load(id, choices, recommended, false)
       } else {
-        setSelected(data.recommended.slice(0, 1))
+        setSelected(recommended.slice(0, 1))
         setStatus('请选择弹幕来源')
       }
     })
-  }, [run, load])
+  }, [run, load, query.episode, query.title, query.year])
 
   useEffect(() => cancel, [cancel])
   useEffect(() => {
@@ -107,7 +111,7 @@ export function useDanmuSearch(query: DanmuQuery, enabled: boolean, shouldAuto: 
     if (!shouldAuto || !automatic || attempted.current) return
     // 快速连点选集时不必给每一集都发起搜索。
     const timer = setTimeout(() => {
-      if (!attempted.current) search(query, true)
+      if (!attempted.current) search(query.title, true)
     }, 350)
     return () => clearTimeout(timer)
   }, [query.title, query.year, query.episode, enabled, shouldAuto, automatic, stop, search])
@@ -130,12 +134,12 @@ export function useDanmuSearch(query: DanmuQuery, enabled: boolean, shouldAuto: 
   const busy = phase === 'search' ? '正在搜索弹幕…' : phase === 'load' ? '正在加载弹幕…' : ''
   const message = busy || status
   const summary = online.items.length ? online.labels.join('、') + ' ' + online.items.length + ' 条' : ''
-  const submit = () => search({ title: title.trim(), episode: episode.trim(), year: title.trim() === query.title ? query.year : '' }, false)
+  const submit = () => search(title.trim(), false)
   const apply = () => void run(id => load(id, results.choices, selected, true))
   const clear = () => { stop(); setOnline(empty); setSelected([]); setWarnings([]) }
 
   return {
-    online, title, setTitle, episode, setEpisode, submit, choose, apply, clear, stop, automatic, toggleAuto,
+    online, title, setTitle, episode: query.episode, submit, choose, apply, clear, stop, automatic, toggleAuto,
     choices: results.choices, warnings: [...results.warnings, ...warnings], selected, busy, message, summary
   }
 }
@@ -153,8 +157,7 @@ export function DanmuSearch({ search: s, enabled, enable }: SearchProps): JSX.El
       <form className="danmu-form" onSubmit={e => { e.preventDefault(); s.submit() }}>
         <input className="input" aria-label="搜索弹幕的片名" placeholder="片名" maxLength={120}
           value={s.title} onChange={e => s.setTitle(e.target.value)} />
-        <input className="input" aria-label="搜索弹幕的集号" placeholder="全部分集" title="填写集号或正片，留空查看全部分集" maxLength={80}
-          value={s.episode} onChange={e => s.setEpisode(e.target.value)} />
+        <input className="input" aria-label="当前播放集数" title="跟随当前播放集数" value={s.episode} readOnly />
         {s.busy ? (
           <button type="button" className="btn btn-sm" onClick={s.stop}>取消</button>
         ) : (
@@ -187,7 +190,7 @@ export function DanmuSearch({ search: s, enabled, enable }: SearchProps): JSX.El
             ))}
           </div>
           <div className="danmu-line">
-            <span>每个平台可选一集，多选将合并去重</span>
+            <span>每个平台可选一个来源，多选将合并去重</span>
             <button type="button" className="btn btn-primary btn-sm" disabled={!s.selected.length || !!s.busy}
               onClick={() => { if (!enabled) enable(); s.apply() }}>
               {s.selected.length > 1 ? '合并加载（' + s.selected.length + '）' : '加载弹幕'}

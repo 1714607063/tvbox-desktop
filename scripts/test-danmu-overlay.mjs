@@ -109,6 +109,24 @@ test('倍速、缓冲、暂停和恢复始终以视频时间为准，拖动后�
   assert.equal(frames.size, 0)
 })
 
+test('中途加载和跳转时优先显示当前时刻，密集弹幕不提前也不排队延后', t => {
+  const { overlay, host, resize, seek, texts, layer } = player(t)
+  host.clientHeight = 88
+  resize()
+  seek(65.125)
+  const current = { ...item(65.125, '本条', 1), endColor: '#00ffaa' }
+  overlay.setItems([item(64, '前一条', 1), current, item(65.126, '后一条', 1)])
+  assert.deepEqual(texts(), ['本条'])
+  assert.equal(layer.children[0].style.backgroundImage, 'linear-gradient(to right, #ffee77, #00ffaa)')
+  seek(65.126)
+  assert.deepEqual(texts(), ['本条'])
+  seek(65.124)
+  assert.deepEqual(texts(), ['前一条'])
+  seek(80)
+  seek(65.125)
+  assert.deepEqual(texts(), ['本条'])
+})
+
 test('弹幕稀疏时停用动画帧，提高倍速后及时唤醒', t => {
   const { overlay, video, frames, frame, texts } = player(t)
   video.paused = false

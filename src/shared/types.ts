@@ -482,6 +482,7 @@ export interface SiteSearchResult {
 
 /** 边搜边回报的进度事件 */
 export interface SearchProgress {
+  playerRequestId?: string
   wd: string
   done: number
   total: number
@@ -504,6 +505,8 @@ export interface PlayerInfo {
 }
 
 export interface SearchOptions {
+  /** 播放页补查片源时，进度与取消操作独立于普通搜索。 */
+  playerRequestId?: string
   /** 限定站点 key，不传则搜索全部可用站点 */
   sites?: string[]
   /** 单站点最多返回多少条 */

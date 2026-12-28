@@ -52,9 +52,20 @@ test('按片名、集号、季数和年份匹配，歧义时不擅自选集', ()
   assert.deepEqual(rankDanmu(query, [a, { ...a, url: 'e' }]).auto, [])
   assert.deepEqual(rankDanmu({ ...query, episode: '' }, [a]).auto, [])
   assert.deepEqual(rankDanmu({ ...query, episode: '第2集' }, [a]).sorted, [])
-  assert.deepEqual(rankDanmu({ ...query, episode: '' }, [a]).sorted, [a])
+  assert.deepEqual(rankDanmu({ ...query, episode: '' }, [a]).sorted, [])
   assert.equal(rankDanmu({ ...query, episode: '第12期' }, [{ ...a, episode: '第12期：决赛 2025-06-07' }]).auto.length, 1)
   assert.equal(rankDanmu({ ...query, episode: 'HD' }, [{ ...a, episode: '正片' }]).auto.length, 1)
+})
+
+test('候选和自动加载都只保留当前集，兼容补零、不同平台和同日更新', () => {
+  const rows = ['第1集', 'EP01', '第2集', '第10集', '第11集', '第1集 预告', '第1集（上）'].map((episode, i) =>
+    ({ ...query, episode, platform: i === 1 ? 'bilibili' : 'qq', url: String(i) }))
+  const expected = rows.slice(0, 2)
+  assert.deepEqual(rankDanmu(query, rows), { sorted: expected, auto: expected })
+  const dated = [rows[0], rows[2]].map(row => ({ ...row, episode: row.episode + ' 2025-06-07' }))
+  assert.deepEqual(rankDanmu({ ...query, episode: '第01集 2025-06-07' }, dated).sorted, [dated[0]])
+  assert.deepEqual(rankDanmu({ ...query, episode: '20250607' }, [dated[1]]).sorted, [dated[1]])
+  assert.deepEqual(rankDanmu({ ...query, episode: '第20250607期' }, [dated[1]]).sorted, [dated[1]])
 })
 
 test('跨平台合并相同时间的重复项，抽样保留片尾', () => {
@@ -74,7 +85,9 @@ const fake = async url => {
     }] } } })
   }
   if (u.pathname.includes('/barrage/base/')) return json({ segment_index: { s: { segment_name: 'part' } } })
-  if (u.pathname.includes('/barrage/segment/')) return json({ barrage_list: [{ content: '测试', time_offset: '1000' }] })
+  if (u.pathname.includes('/barrage/segment/')) return json({ barrage_list: [
+    { content: '测试', time_offset: '1000', content_style: { gradient_colors: ['ff1964', 'fbf076'] } }
+  ] })
   if (u.pathname.endsWith('/search/episodes')) {
     assert.equal(u.searchParams.get('episode'), '1')
     assert.equal(u.searchParams.get('anime'), query.title)
@@ -103,11 +116,12 @@ test('目录与兼容服务合并，限定候选，换集后旧结果不可继�
   assert.equal(one.items.length, 1)
   const multi = await client.load('both', found.recommended, true)
   assert.deepEqual(multi.items.map(item => item.text), ['测试', '合并'])
+  assert.deepEqual(multi.items[0], { text: '测试', time: 1, color: '#ff1964', endColor: '#fbf076', mode: 0 })
   const size = calls.length
   const reopened = createDanmuOnline(dir)
   const next = await reopened.search('q2', query, 'https://example.org/token/api/v2/')
   const repeated = await reopened.load('cached', next.recommended, true)
-  assert.equal(repeated.items.length, 2)
+  assert.deepEqual(repeated.items, multi.items)
   assert.equal(calls.length, size + 3)
   for (const name of await readdir(dir)) await writeFile(join(dir, name), '{')
   assert.equal((await reopened.load('reload', next.recommended, true)).loaded.length, 2)
@@ -161,7 +175,13 @@ test('公开示例剧集的端到端验证', { skip: !live }, async t => {
   assert.ok(result.recommended.length, '应有可自动匹配的分集')
   const track = await client.load('load', result.recommended, false)
   console.log('实测条数', track.items.length, '末条时间', track.items.at(-1)?.time, '秒', track.warnings)
+  console.log('含颜色', track.items.filter(row => row.color !== '#ffffff' || row.endColor).length,
+    '其中双色渐变', track.items.filter(row => row.endColor).length)
   assert.ok(track.items.length)
+  assert.ok(track.items.every((row, i, rows) => row.time >= 0 && (!i || row.time >= rows[i - 1].time)))
   t.mock.method(globalThis, 'fetch', () => { throw new Error('缓存未命中') })
-  assert.equal((await client.load('cache', track.loaded, true)).items.length, track.items.length)
+  const cached = await client.load('cache', track.loaded, true)
+  assert.equal(cached.items.length, track.items.length)
+  assert.ok(cached.items.every(({ time, color, endColor }, i) =>
+    time === track.items[i].time && color === track.items[i].color && endColor === track.items[i].endColor))
 })

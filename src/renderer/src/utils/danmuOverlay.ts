@@ -18,6 +18,7 @@ interface Active {
   item: DanmuItem
   node: HTMLSpanElement
   lane: number
+  spanWidth: number
 }
 
 // 二分定位当前播放时间之后的第一条，跳转时只需恢复仍在画面内的弹幕。
@@ -62,27 +63,31 @@ export function createDanmuOverlay(video: HTMLVideoElement, host: HTMLElement) {
     const now = video.currentTime - options.offset
     if (now === lastTime) return
     const end = upperBound(items, now)
-    if (now < lastTime || now - lastTime > 1) {
+    const restoring = now < lastTime || now - lastTime > 1
+    if (restoring) {
       reset()
       cursor = upperBound(items, now - SCROLL_SECONDS)
     }
     lastTime = now
     const speed = (width + PADDING) / SCROLL_SECONDS
-    const tails: (DanmuItem | undefined)[] = []
-    active = active.filter(({ node, item, lane }) => {
+    const tails: (Active | undefined)[] = []
+    active = active.filter(entry => {
+      const { node, item, lane } = entry
       if (now - item.time >= (item.mode ? FIXED_SECONDS : SCROLL_SECONDS)) {
         node.remove()
         return false
       }
-      tails[lane] = item
+      tails[lane] = entry
       return true
     })
 
     // 限制单帧处理量。没有空闲轨道时跳过该条，避免遮挡正在显示的弹幕。
     const start = Math.max(cursor, end - MAX_VISIBLE * 4)
     cursor = end
+    // 跳转或中途加载时先安放最接近播放位置的弹幕，再恢复较早但仍在画面内的弹幕。
+    const pending = restoring ? items.slice(start, end).sort((a, b) => b.time - a.time) : undefined
     for (let i = start; i < end && active.length < MAX_VISIBLE; i++) {
-      const item = items[i]
+      const item = pending ? pending[i - start] : items[i]
       if (now - item.time >= (item.mode ? FIXED_SECONDS : SCROLL_SECONDS)) continue
       // 所有滚动弹幕右边缘同速移动。为新文字保留足够的宽度，无需逐条强制浏览器回流。
       const spanWidth = Math.min(width, Math.ceil((item.text.length + 1) * options.fontSize * 1.1))
@@ -90,7 +95,9 @@ export function createDanmuOverlay(video: HTMLVideoElement, host: HTMLElement) {
       for (let n = 0; n < lines; n++) {
         const row = item.mode === 2 ? lines - 1 - n : n
         const tail = tails[row]
-        if (!tail || (!item.mode && !tail.mode && (item.time - tail.time) * speed >= spanWidth + 18)) {
+        // 右边缘同速移动，相邻两条之间必须能容纳较晚出现的那条。
+        if (!tail || (!item.mode && !tail.item.mode &&
+            Math.abs(item.time - tail.item.time) * speed >= (restoring ? tail.spanWidth : spanWidth) + 18)) {
           lane = row
           break
         }
@@ -100,6 +107,13 @@ export function createDanmuOverlay(video: HTMLVideoElement, host: HTMLElement) {
       node.textContent = item.text
       node.style.cssText = 'position:absolute;overflow:hidden;text-overflow:ellipsis;pointer-events:none;'
       node.style.color = item.color
+      if (item.endColor && /^#[\da-f]{6}$/i.test(item.color) && /^#[\da-f]{6}$/i.test(item.endColor)) {
+        node.style.backgroundImage = `linear-gradient(to right, ${item.color}, ${item.endColor})`
+        node.style.backgroundClip = 'text'
+        node.style.webkitTextFillColor = 'transparent'
+        node.style.textShadow = 'none'
+        node.style.filter = 'drop-shadow(0 1px 2px #000) drop-shadow(0 -1px 1px #000)'
+      }
       node.style.maxWidth = spanWidth + 'px'
       node.style.top = PADDING + lane * lineHeight + 'px'
       if (item.mode) {
@@ -109,9 +123,11 @@ export function createDanmuOverlay(video: HTMLVideoElement, host: HTMLElement) {
         node.style.right = PADDING + 'px'
       }
       layer.append(node)
-      tails[lane] = item
-      active.push({ item, node, lane })
+      const entry = { item, node, lane, spanWidth }
+      tails[lane] = entry
+      active.push(entry)
     }
+    if (restoring) active.sort((a, b) => a.item.time - b.item.time)
     for (const { item, node } of active) {
       if (!item.mode) node.style.transform = `translate3d(${(item.time - now) * speed}px,0,0)`
     }
@@ -128,8 +144,9 @@ export function createDanmuOverlay(video: HTMLVideoElement, host: HTMLElement) {
     }
   }
 
-  function sync(): void {
+  function sync(event?: Event): void {
     if (frame) cancelAnimationFrame(frame)
+    if (event?.type === 'seeking') reset()
     tick()
   }
 

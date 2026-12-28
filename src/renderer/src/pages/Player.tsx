@@ -2,12 +2,14 @@ import type Artplayer from 'artplayer'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, type Location } from 'react-router-dom'
 import type { ParseResult, Vod } from '@shared/types'
+import { danmuEpisodeKey } from '@shared/danmuMatch'
 import { EmptyState } from '@/components/EmptyState'
 import { AiSummary } from '@/components/AiSummary'
 import { DanmuBar } from '@/components/DanmuBar'
 import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/icons'
-import { detailKey, findSourceGroup, useApp } from '@/store/useApp'
+import { detailKey, useApp } from '@/store/useApp'
+import { usePlayerSources } from '@/utils/playerSources'
 import { createArt } from '@/utils/artplayer'
 import { isDirectMedia, pickPlayableLine, pickSourceEpisode } from '@/utils/media'
 
@@ -42,10 +44,7 @@ export function Player(): JSX.Element {
   const loadDetail = useApp((s) => s.loadDetail)
   const settings = useApp((s) => s.settings)
   const notify = useApp((s) => s.notify)
-  const searchResults = useApp((s) => s.search.results)
-  const runSearch = useApp((s) => s.runSearch)
   const recordHistory = useApp((s) => s.recordHistory)
-  const filterCommentary = settings?.filterCommentary ?? true
 
   const containerRef = useRef<HTMLDivElement>(null)
   const artRef = useRef<Artplayer | null>(null)
@@ -53,7 +52,6 @@ export function Player(): JSX.Element {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [hint, setHint] = useState('')
-  const [finding, setFinding] = useState(false)
   /** 正在向解析接口换地址 */
   const [resolving, setResolving] = useState(false)
   /** 这一次是靠哪条路换出的地址，或者为什么没换出来 */
@@ -250,27 +248,7 @@ export function Player(): JSX.Element {
   }, [episode, mediaUrl, notify])
 
   // 用进入播放页时的影片分组，换源后按钮位置不变，也能切回原站。
-  const sources = useMemo(() => {
-    if (!initialDetail) return []
-    const siteNames = new Map(sites.map((s) => [s.key, s.name]))
-    return findSourceGroup(
-      searchResults,
-      { siteKey: initialSite, vodId: initialId, vodName: initialDetail.vod_name },
-      siteNames,
-      filterCommentary
-    )
-  }, [searchResults, initialDetail, initialSite, initialId, sites, filterCommentary])
-
-  /** 直接打开播放页（没走过搜索）时，按片名现搜一次来找其它片源 */
-  const findSources = useCallback(async (): Promise<void> => {
-    if (!detail?.vod_name) return
-    setFinding(true)
-    try {
-      await runSearch(detail.vod_name)
-    } finally {
-      setFinding(false)
-    }
-  }, [detail?.vod_name, runSearch])
+  const { sources, finding, findSources } = usePlayerSources(initialDetail, initialSite, initialId)
 
   // 只纠正外部链接的默认线路。侧栏换源已选好线路和集数，无需导航。
   const autoFixed = useRef('')
@@ -345,6 +323,7 @@ export function Player(): JSX.Element {
   }
 
   const episodes = line?.episodes ?? []
+  const danmuEpisode = episode.name.trim() || `第${epIndex + 1}集`
   const prev = epIndex > 0 ? epIndex - 1 : -1
   const next = epIndex < episodes.length - 1 ? epIndex + 1 : -1
   const goTo = (index: number): void => {
@@ -379,13 +358,13 @@ export function Player(): JSX.Element {
             ) : null}
           </div>
 
-          {/* 原地换源沿用本集的弹幕，导航到其他集时取消并重查。 */}
+          {/* 同集换源沿用弹幕，实际集号改变时取消旧查询。 */}
           <DanmuBar
-            key={route.key} art={activePlayback?.art} embedded={activePlayback?.danmu}
+            key={route.key + ':' + danmuEpisodeKey(danmuEpisode)} art={activePlayback?.art} embedded={activePlayback?.danmu}
             query={{
               title: initialDetail?.vod_name ?? detail.vod_name,
               year: initialDetail?.vod_year ?? detail.vod_year,
-              episode: initialDetail?.lines[Number(params.lineIndex) || 0]?.episodes[Number(params.epIndex) || 0]?.name ?? episode.name
+              episode: danmuEpisode
             }}
           />
 
@@ -528,12 +507,12 @@ export function Player(): JSX.Element {
               </div>
             ) : (
               <div className="player-sources-empty">
-                <span className="text-3 fs-12">只找到这一个片源</span>
+                <span className="text-3 fs-12">{finding ? '正在查找其它片源…' : '只找到这一个片源'}</span>
                 <button
                   type="button"
                   className="btn btn-sm"
                   disabled={finding}
-                  onClick={() => void findSources()}
+                  onClick={findSources}
                 >
                   {finding ? <span className="spin" /> : <Icon name="search" size={13} />} 找其它片源
                 </button>

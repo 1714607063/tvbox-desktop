@@ -38,6 +38,17 @@ test('弹弹play 与 ArtPlayer JSON 统一为纯文本弹幕，忽略错误记�
   ])), [second, third])
 })
 
+test('保留小数秒，区分平台十进制与裸十六进制色值，拒绝注入样式', () => {
+  const row = { time: 65.321, text: '原色', mode: 0 }
+  const packed = { ...row, color: '#01e240' }
+  assert.deepEqual(parseDanmu('<i><d p="65.321,1,25,123456">原色</d></i>'), [packed])
+  assert.deepEqual(parseDanmu('[{"p":"65.321,1,123456,guest","m":"原色"}]'), [packed])
+  assert.deepEqual(parseDanmu(JSON.stringify([
+    { ...row, color: 'ABCdef', endColor: '#00F' },
+    { ...row, color: 'url(x)', endColor: 'red, url(x)' }
+  ])), [{ ...row, color: '#abcdef', endColor: '#0000ff' }, { ...row, color: '#ffffff' }])
+})
+
 test('拒绝链接、非弹幕数据、外部实体、超大响应与过量记录', () => {
   for (const raw of ['https://example.test/a.xml', '{}', '[]', '<html/>', '{', '<!DOCTYPE i><i/>']) {
     assert.throws(() => parseDanmu(raw))

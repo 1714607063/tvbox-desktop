@@ -120,7 +120,8 @@ export function createDanmuOnline(folder: string) {
     const groups: DanmuItem[][] = []
     async function read({ id, candidate }: typeof targets[number]) {
       const { platform, url } = candidate
-      const key = JSON.stringify([platform, platform === 'dandan' ? client?.root : '', url,
+      // 旧缓存已丢失平台提供的渐变色，升级后重新读取一次。
+      const key = JSON.stringify([2, platform, platform === 'dandan' ? client?.root : '', url,
         platform === 'bilibili' ? candidate.episode : ''])
       const label = DANMU_PLATFORMS[platform]
       try {

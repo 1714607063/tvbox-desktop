@@ -232,13 +232,15 @@ function registerIpc(): void {
       return searchAll(wd, options ?? {}, (result, done, total) => {
         // 边搜边推：界面可以先把已完成的站点铺出来，不必等最慢的那个
         if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send(IPC.searchProgress, { wd, done, total, result })
+          mainWindow.webContents.send(IPC.searchProgress, {
+            wd, done, total, result, playerRequestId: options?.playerRequestId
+          })
         }
       })
     }
   )
-  ipcMain.handle(IPC.searchCancel, () => {
-    cancelSearch()
+  ipcMain.handle(IPC.searchCancel, (_event, playerRequestId?: string) => {
+    cancelSearch(playerRequestId)
   })
 
   ipcMain.handle(IPC.detailGet, (_e, siteKey: string, vodId: string) =>

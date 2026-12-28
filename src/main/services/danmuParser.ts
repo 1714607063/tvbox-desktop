@@ -10,25 +10,38 @@ function number(value: unknown): number {
   return typeof value === 'string' && value.trim() ? Number(value) : NaN
 }
 
-function color(value: unknown): string {
-  if (typeof value === 'string' && /^#[\da-f]{6}$/i.test(value)) return value.toLowerCase()
-  if (typeof value === 'string' && /^#[\da-f]{3}$/i.test(value)) {
-    return value.toLowerCase().replace(/[\da-f]/g, '$&$&')
+/** 只向渲染进程传递纯 RGB 色值。B 站和弹弹play 的 p 字段即使是六位数字也按十进制读。 */
+export function danmuColor(value: unknown, format: 'hex' | 'decimal' = 'hex'): string | undefined {
+  if (typeof value === 'string') {
+    const s = value.trim()
+    if (/^#[\da-f]{3}$/i.test(s)) return s.toLowerCase().replace(/[\da-f]/g, '$&$&')
+    if (/^(?:#|0x)[\da-f]{6}$/i.test(s) || (format === 'hex' && /^[\da-f]{6}$/i.test(s))) {
+      return '#' + s.slice(-6).toLowerCase()
+    }
+    if (!/^\d{1,8}$/.test(s)) return
+    value = Number(s)
+  } else if (value && typeof value === 'object') {
+    const { r, g, b } = value as Record<string, unknown>
+    const channels = [r, g, b]
+    if (!channels.every(c => typeof c === 'number' && Number.isInteger(c) && c >= 0 && c <= 255)) return
+    return '#' + channels.map(c => Number(c).toString(16).padStart(2, '0')).join('')
   }
-  const n = number(value)
-  return Number.isInteger(n) && n >= 0 && n <= 0xffffff ? '#' + n.toString(16).padStart(6, '0') : '#ffffff'
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffff) {
+    return '#' + value.toString(16).padStart(6, '0')
+  }
 }
 
 export function cleanDanmuText(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
 }
 
-function item(at: unknown, value: unknown, rgb: unknown, mode: DanmuItem['mode']): DanmuItem | undefined {
+export function danmuItem(at: unknown, value: unknown, rgb: string | undefined, mode: DanmuItem['mode'], endColor?: string): DanmuItem | undefined {
   const time = number(at)
   if (!Number.isFinite(time) || time < 0 || typeof value !== 'string') return
   const text = cleanDanmuText(value)
   if (!text || text.length > MAX_DANMU_TEXT) return
-  return { time, text, mode, color: color(rgb) }
+  const color = rgb ?? '#ffffff'
+  return { time, text, mode, color, ...(endColor && endColor !== color ? { endColor } : {}) }
 }
 
 // B 站 p 是「时间,模式,字号,颜色,…」，弹弹play p 是「时间,模式,颜色,用户」。
@@ -37,7 +50,7 @@ function packed(p: string, text: unknown, xml: boolean): DanmuItem | undefined {
   const mode = number(fields[1])
   // 特殊弹幕的正文可能是轨迹或脚本数据，不能当作普通文字显示。
   if (mode >= 7) return
-  return item(fields[0], text, fields[xml ? 3 : 2], mode === 5 ? 1 : mode === 4 ? 2 : 0)
+  return danmuItem(fields[0], text, danmuColor(fields[xml ? 3 : 2], 'decimal'), mode === 5 ? 1 : mode === 4 ? 2 : 0)
 }
 
 function jsonItem(input: unknown): DanmuItem | undefined {
@@ -45,7 +58,7 @@ function jsonItem(input: unknown): DanmuItem | undefined {
   const row = input as Record<string, unknown>
   if (typeof row.p === 'string') return packed(row.p, row.m ?? row.text, false)
   const mode = number(row.mode)
-  return item(row.time, row.text, row.color, mode === 1 || mode === 2 ? mode : 0)
+  return danmuItem(row.time, row.text, danmuColor(row.color), mode === 1 || mode === 2 ? mode : 0, danmuColor(row.endColor))
 }
 
 function limit(count: number): void {

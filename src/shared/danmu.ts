@@ -1,8 +1,10 @@
 export interface DanmuItem {
-  /** 视频时间，单位为秒 */
+  /** 相对整集视频开头的播放时间，单位为秒，保留小数 */
   time: number
   text: string
   color: string
+  /** 平台返回双色渐变时的结束色，与 color 一样为 #rrggbb */
+  endColor?: string
   /** 滚动、顶部、底部 */
   mode: 0 | 1 | 2
 }

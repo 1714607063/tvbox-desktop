@@ -12,9 +12,11 @@ const DEFAULT_LIMIT = 30
 
 /** 搜索请求的取消令牌：发起新搜索时旧的那一批会自行停下 */
 let currentToken = 0
+let playerRequest: string | undefined
 
-export function cancelSearch(): void {
-  currentToken++
+export function cancelSearch(playerRequestId?: string): void {
+  if (!playerRequestId) currentToken++
+  else if (playerRequest === playerRequestId) playerRequest = undefined
 }
 
 function fail(site: Site, message: string, ms = 0): SiteSearchResult {
@@ -150,7 +152,11 @@ export async function searchAll(
   const started = Date.now()
   if (!keyword) return { wd: keyword, ms: 0, total: 0, results: [] }
 
-  const token = ++currentToken
+  const id = options.playerRequestId
+  if (id) playerRequest = id
+  else currentToken++
+  const token = currentToken
+  const active = () => id ? playerRequest === id : token === currentToken
   const all = await searchableSites()
   const targets = options.sites?.length
     ? all.filter((s) => options.sites?.includes(s.key))
@@ -171,11 +177,11 @@ export async function searchAll(
 
   const worker = async (): Promise<void> => {
     for (;;) {
-      if (token !== currentToken) return
+      if (!active()) return
       const index = cursor++
       if (index >= targets.length) return
       const result = await searchSite(targets[index], keyword, limit)
-      if (token !== currentToken) return
+      if (!active()) return
       results.push(result)
       done++
       onResult?.(result, done, targets.length)

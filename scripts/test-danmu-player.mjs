@@ -45,7 +45,8 @@ const main = `
     }
     if (u.pathname.includes('/barrage/base/')) return json({ segment_index: { s: { segment_name: 'part' } } })
     if (u.pathname.includes('/barrage/segment/')) return json({ barrage_list: [
-      { content: u.pathname.includes('2/part') ? '第二集弹幕' : '开场这一幕', time_offset: '0' },
+      { content: u.pathname.includes('2/part') ? '第二集弹幕' : '开场这一幕', time_offset: '625',
+        content_style: JSON.stringify({ color: 'ffffff', gradient_colors: ['FDA742', 'FBF076'] }) },
       { content: '重复项', time_offset: '1000' }
     ] })
     errors.push('意外请求 ' + u.hostname + u.pathname)
@@ -55,6 +56,26 @@ const main = `
     ok: true, direct: true, url: pathToFileURL(join(__dirname, 'silence.wav')).href,
     danmu: url.includes('ep1') ? [{ text: '片源弹幕', time: 0, mode: 1, color: '#ffffff' }] : []
   }))
+  let lookups = 0
+  ipcMain.handle(IPC.searchRun, async (event, wd, options) => {
+    const id = options?.playerRequestId
+    if (!id || !['远山：归途', '河边来信'].includes(wd) || options.sites.join(',') !== 'backup') {
+      errors.push('自动查找的范围或关键词有误')
+    }
+    const index = ++lookups
+    const vod = { siteKey: 'backup', siteName: '备用站', vod_id: '2', vod_name: wd, vod_year: '2026' }
+    const list = [
+      { ...vod, vod_id: '3', vod_year: '2000' }, { ...vod, vod_id: '4', type_name: '电影解说' },
+      { ...vod, vod_id: '5', vod_name: wd + '第二季' }
+    ]
+    if (index >= 2) list.push(vod)
+    const result = { siteKey: 'backup', siteName: '备用站', ok: true, list }
+    const progress = { wd, result, total: 1, done: 1 }
+    event.sender.send(IPC.searchProgress, { ...progress, playerRequestId: id })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    return { wd, results: [result], total: 1, ms: 60 }
+  })
+  ipcMain.handle(IPC.searchCancel, () => {})
   async function test() {
     await app.whenReady()
     const win = new BrowserWindow({
@@ -71,7 +92,7 @@ const main = `
       if (details.level === 'error') errors.push(details.message)
     })
     await win.loadFile(join(__dirname, 'index.html'))
-    for (const step of ['view', 'settings', 'fullscreen', 'switchEpisode']) {
+    for (const step of ['view', 'settings', 'fullscreen', 'switchEpisode', 'sources']) {
       await wc.executeJavaScript('window.steps.' + step + '()')
       if (process.argv.includes('--screenshots')) {
         await win.capturePage()
@@ -80,6 +101,7 @@ const main = `
         writeFileSync(join(__dirname, step + '.png'), (await win.capturePage()).toPNG())
       }
     }
+    if (lookups !== 3) errors.push('两部影片应各自动查找一次，另有一次手动重试，实际共 ' + lookups + ' 次')
     if (errors.length) throw new Error(errors.join(' / '))
     writeFileSync(join(__dirname, 'report.txt'), 'OK')
     app.exit(0)
@@ -104,7 +126,7 @@ const renderer = `
   const detail = {
     siteKey: 'local', siteName: '测试站', vod_id: '1', vod_name: '风吹麦田', vod_year: '2026',
     lines: [{ name: '测试线路', episodes: [1, 2].map(n => ({
-      index: n - 1, name: '第' + n + '集', url: 'ep' + n + '.mp4'
+      index: n - 1, name: '第0' + n + '集', url: 'ep' + n + '.mp4'
     })) }]
   }
   useApp.setState({
@@ -138,6 +160,13 @@ const renderer = `
     check(!/发送|导入/.test($('.danmu-bar').textContent), '不能有发送或导入入口')
   }
   const visible = text => $('.tvbox-danmu')?.textContent.includes(text)
+  const danmuStyle = text => getComputedStyle([...document.querySelectorAll('.tvbox-danmu span')].find(node => node.textContent === text))
+  const checkEpisodes = (episode, total) => {
+    const input = $('.danmu-form input:nth-child(2)')
+    check(input?.readOnly && input.value === '第0' + episode + '集', '集号应跟随播放器')
+    const rows = [...document.querySelectorAll('.danmu-candidates .danmu-episode')]
+    check(rows.length === total && rows.every(row => row.textContent === '第' + episode + '集'), '只展示本集的弹幕来源')
+  }
   const row = '.danmu-row '
   const video = () => $('video')
   window.steps = {
@@ -157,11 +186,22 @@ const renderer = `
       check($('.danmu-form input').value === '风吹麦田', '自动填入片名')
       $('.danmu-form button').click()
       await wait(() => $('.danmu-candidates label:nth-child(2) input'), '展示匹配候选')
+      checkEpisodes(1, 2)
       $('.danmu-candidates label:nth-child(2) input').click()
       await wait(() => $('.danmu-line .btn-primary')?.textContent.includes('合并'), '多选')
       $('.danmu-line .btn-primary').click()
       await wait(() => combined() && visible('开场这一幕') && visible('哔哩弹幕'), '合并去重')
+      check(danmuStyle('哔哩弹幕').color === 'rgb(0, 255, 255)', '哔哩弹幕应保留原色')
+      const gradient = danmuStyle('开场这一幕')
+      check(gradient.backgroundClip === 'text' && gradient.backgroundImage.includes('rgb(253, 167, 66)') &&
+        gradient.backgroundImage.includes('rgb(251, 240, 118)'), '腾讯弹幕应保留原渐变色')
       check($('.tvbox-danmu').textContent.split('重复项').length === 2, '相同弹幕仅显示一次')
+      video().currentTime = 0.624
+      await wait(() => !video().seeking && !visible('开场这一幕') && visible('哔哩弹幕'), '不能提前显示 625 毫秒的弹幕')
+      video().currentTime = 0.625
+      await wait(() => !video().seeking && visible('开场这一幕'), '在 625 毫秒显示弹幕')
+      video().currentTime = 1
+      await wait(() => !video().seeking && visible('重复项'), '恢复到一秒')
       readOnly()
       check($(row).scrollWidth <= $(row).clientWidth + 1, '窄窗口不应横向滚动')
     },
@@ -192,21 +232,57 @@ const renderer = `
     },
     async switchEpisode() {
       Artplayer.instances[0].fullscreenWeb = false
-      $('.episode[title="第2集"]').click()
+      $('.episode[title="第02集"]').click()
       await wait(() => count('腾讯视频 2 条') && video()?.readyState >= 2 && visible('第二集弹幕'), '换集隔离')
       check(!visible('片源弹幕') && !visible('开场这一幕'), '第二集不能有上集弹幕')
-      $('.episode[title="第1集"]').click()
+      $('.danmu-search-toggle').click()
+      await wait(() => $('.danmu-candidates label'), '换集后展示当前集')
+      checkEpisodes(2, 1)
+      $('.episode[title="第01集"]').click()
       await wait(() => count('片源 1 条') && video()?.readyState >= 2 && visible('片源弹幕'), '片源优先')
       check(!visible('第二集弹幕') && !visible('开场这一幕'), '换集不残留旧弹幕')
       check(document.querySelectorAll('.tvbox-danmu').length === 1, '重复渲染')
       $('.danmu-search-toggle').click()
       await wait(() => $('.danmu-line input[type=checkbox]'), '自动匹配开关')
       $('.danmu-line input[type=checkbox]').click()
-      $('.episode[title="第2集"]').click()
+      $('.episode[title="第02集"]').click()
       await wait(() => count('本集暂无弹幕') && video()?.readyState >= 2, '关闭自动匹配后换集')
       await new Promise(resolve => setTimeout(resolve, 500))
       check(!visible('第二集弹幕') && count('本集暂无弹幕'), '已关闭自动匹配')
       readOnly()
+    },
+    async sources() {
+      const currentVideo = video()
+      const previousSearch = useApp.getState().search
+      let unrelatedProgress = 0
+      const off = window.api.search.onProgress(() => unrelatedProgress++)
+      const site = { enabled: true, searchable: true }
+      useApp.setState({
+        sites: [
+          { ...site, key: 'local' }, { ...site, key: 'backup' },
+          { ...site, key: 'off', enabled: false }, { ...site, key: 'closed', searchable: false },
+          { ...site, key: 'unsupported', unsupported: '不可用' }
+        ],
+        details: { 'local::1': { ...detail, vod_name: '远山：归途加长版中英字幕' } }
+      })
+      await wait(() => $('.player-sources-empty button')?.disabled, '单源自动查找')
+      await wait(() => $('.player-sources-empty button')?.disabled === false, '无匹配时允许重试')
+      check(!$('.chip-source'), '过滤不同年份、不同季和解说')
+      $('.player-sources-empty button').click()
+      await wait(() => document.querySelectorAll('.chip-source').length === 2, '手动重试添加片源')
+      await new Promise(resolve => setTimeout(resolve, 300))
+      off()
+      check(previousSearch === useApp.getState().search && !unrelatedProgress, '不影响原搜索')
+      check($('.chip-source.active').textContent.includes('测试站') && video() === currentVideo, '不打断当前播放')
+      $('.episode[title="第01集"]').click()
+      await wait(() => visible('片源弹幕'), '换集')
+      await new Promise(resolve => setTimeout(resolve, 300))
+      check(document.querySelectorAll('.chip-source').length === 2, '同一影片换集沿用已找到的片源')
+      const next = { ...detail, vod_name: '河边来信' }
+      useApp.setState({ details: { 'local::1': next } })
+      await wait(() => $('.detail-title-inline').textContent === next.vod_name && !$('.chip-source'), '切换影片清理旧候选')
+      await wait(() => document.querySelectorAll('.chip-source').length === 2, '新影片无须点击即可找到备用站')
+      check($('.chip-source.active').textContent.includes('测试站'), '查找成功后保持原站播放')
     }
   }
 `
@@ -234,7 +310,7 @@ try {
   if (capture) {
     const shots = join(root, 'dist', 'danmu-test')
     await mkdir(shots, { recursive: true })
-    for (const name of ['view', 'settings', 'fullscreen', 'switchEpisode']) {
+    for (const name of ['view', 'settings', 'fullscreen', 'switchEpisode', 'sources']) {
       const png = await readFile(join(dir, name + '.png')).catch(() => null)
       if (png) await writeFile(join(shots, 'danmu-' + name + '.png'), png)
     }
@@ -242,7 +318,7 @@ try {
   const report = await readFile(join(dir, 'report.txt'), 'utf8').catch(() => '未收到检查结果')
   assert.equal(run.status, 0, [report, run.error, run.stderr, run.stdout].filter(Boolean).join('\n'))
   assert.equal(report, 'OK')
-  console.log('点播只读弹幕、自动搜索、手选合并、开关、时间偏移、跳转、网页全屏、换集及无导入入口检查通过。')
+  console.log('点播弹幕、自动查找片源、手动重试、搜索隔离和换集复用检查通过。')
 } finally {
   assert.equal(dirname(await realpath(dir)), parent)
   assert.match(basename(dir), /^tvbox-danmu-player-[a-z0-9]+$/i)
