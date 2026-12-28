@@ -1,4 +1,5 @@
 import type { ParseAttempt, ParseInfo, ParseItem, ParseResult, ParseStat, ParseTestResult } from '@shared/types'
+import { parseDanmu } from './danmuParser'
 import { decodeResponse, normalizeHeader, parseLooseJson, request } from './http'
 import { getSite } from './sites'
 import { requestPlayer } from './vod'
@@ -382,6 +383,45 @@ function orderParses(list: ParseInfo[], flag?: string, prefer?: string): ParseIn
 
 /* ---------- 单条解析 ---------- */
 
+const DANMU_KEYS = ['danmaku', 'danmu', 'danmuku']
+
+/** 只接收播放响应内嵌的 XML 或 JSON。链接和本地路径都跳过，弹幕错误不影响播放。 */
+function inlineDanmu(data: Record<string, unknown>): ParseResult['danmu'] {
+  for (const key of DANMU_KEYS) {
+    const value = data[key]
+    if (!value || (typeof value !== 'object' && typeof value !== 'string')) continue
+    if (typeof value === 'string' && !/^\s*(?:<|\[|\{)/.test(value)) continue
+    try {
+      return parseDanmu(typeof value === 'string' ? value : JSON.stringify(value))
+    } catch { /* 还有其他字段时继续尝试 */ }
+  }
+  return undefined
+}
+
+type PlaybackAttempt = ParseAttempt & Pick<ParseResult, 'danmu'>
+type PlaybackBody = { text: string } & Pick<PlaybackAttempt, 'header' | 'format' | 'danmu'>
+
+function playbackBody(text: string, strict: boolean): PlaybackBody {
+  const body = text.trimStart()
+  if (!body.startsWith('{')) return { text }
+  try {
+    const obj = JSON.parse(body)
+    const nested = obj.data ?? obj.result
+    const data = nested && typeof nested === 'object' ? nested : obj
+    const header = strict ? undefined : normalizeHeader(data.header ?? data.headers ?? obj.header)
+    const format = !strict && typeof data.format === 'string' ? data.format : undefined
+    let danmu: ParseResult['danmu']
+    if (DANMU_KEYS.some((key) => data[key] != null || obj[key] != null)) {
+      danmu = inlineDanmu(data) ?? (data !== obj ? inlineDanmu(obj) : undefined)
+      // 避免兜底扫描把弹幕正文或弹幕链接当成媒体地址或跳转指令。
+      text = JSON.stringify(obj, (key, value) => DANMU_KEYS.includes(key) ? undefined : value)
+    }
+    return { text, header, format, danmu }
+  } catch {
+    return { text } // 静态页面或不完整 JSON 仍可提取媒体地址
+  }
+}
+
 function headersOf(item: ParseInfo): Record<string, string> {
   const ext = item.ext as { header?: unknown } | undefined
   const out = normalizeHeader(ext?.header)
@@ -402,7 +442,7 @@ async function walk(
   headers: Record<string, string>,
   label: string,
   strict = false
-): Promise<ParseAttempt> {
+): Promise<PlaybackAttempt> {
   const started = Date.now()
   let current = start
   try {
@@ -417,19 +457,10 @@ async function walk(
         return { name: label, ok: true, ms, url: res.finalUrl }
       }
       // 二：从响应体里挖
-      const text = decodeResponse(res)
+      const { text, ...metadata } = playbackBody(decodeResponse(res), strict)
       const found = extractUrl(text, { requireMedia: strict })
       if (found && found !== api && /^https?:\/\//i.test(found)) {
-        const attempt: ParseAttempt = { name: label, ok: true, ms, url: found }
-        if (!strict && text.trimStart().startsWith('{')) {
-          try {
-            const obj = JSON.parse(text)
-            const data = obj.data ?? obj
-            attempt.header = normalizeHeader(data.header ?? data.headers ?? obj.header)
-            if (typeof data.format === 'string') attempt.format = data.format
-          } catch { /* 静态页面或不完整 JSON 仍可提取媒体地址 */ }
-        }
-        return attempt
+        return { name: label, ok: true, ms, url: found, ...metadata }
       }
       // 三：这是个跳板，跟过去接着找
       const next = extractRedirect(text, res.finalUrl || api)
@@ -460,7 +491,7 @@ const DIRECT_LABEL = '直接从播放页里取'
  * （实测素博的 subyun 线路就是），一次 GET 就能拿到，不必麻烦任何第三方解析。
  * 读不出来才去问解析接口 —— 顺序反过来的话，明明能自己解决的地址也要绕一圈外网。
  */
-async function tryDirect(target: string, extra?: Record<string, string>): Promise<ParseAttempt> {
+async function tryDirect(target: string, extra?: Record<string, string>): Promise<PlaybackAttempt> {
   const headers: Record<string, string> = {}
   try {
     headers.Referer = `${new URL(target).origin}/`
@@ -470,7 +501,7 @@ async function tryDirect(target: string, extra?: Record<string, string>): Promis
   return walk(target, { ...headers, ...extra }, DIRECT_LABEL, true)
 }
 
-async function tryParse(item: ParseInfo, target: string): Promise<ParseAttempt> {
+async function tryParse(item: ParseInfo, target: string): Promise<PlaybackAttempt> {
   return walk(buildParseUrl(item.url, target), headersOf(item), item.name)
 }
 
@@ -527,6 +558,7 @@ export async function resolvePlayUrl(
   let prefix = site.playUrl ?? ''
   let prefer = options.prefer
   let format: string | undefined
+  let danmu: ParseResult['danmu']
   let flag = options.flag
   let direct = false
   let force = false
@@ -539,6 +571,7 @@ export async function resolvePlayUrl(
       const data = await requestPlayer(site, flag ?? '', target)
       const url = firstUrl(data.url ?? data.play_url)
       if (!url) throw new Error(String(data.msg || '站点没有返回播放地址'))
+      danmu = inlineDanmu(data)
       target = url
       if (typeof data.playUrl === 'string') prefix = data.playUrl.trim()
       if (typeof data.format === 'string') format = data.format
@@ -560,9 +593,10 @@ export async function resolvePlayUrl(
   if (prefix) {
     const base = prefix.replace(/^json:/i, '')
     if (!/^https?:\/\//i.test(base)) return fail('此站点需要不支持的播放插件')
-    const attempt = await walk(buildParseUrl(base, target), { Referer: base }, '站点解析')
+    const { danmu: parsedDanmu, ...attempt } = await walk(buildParseUrl(base, target), { Referer: base }, '站点解析')
     if (attempt.ok && attempt.url) return {
       ok: true, url: attempt.url, direct: false, ms: Date.now() - started, attempts: [attempt],
+      danmu: parsedDanmu ?? danmu,
       parseName: attempt.name, header: { ...header, ...attempt.header }, format: attempt.format ?? format
     }
     if (!/^https?:\/\//i.test(target)) return { ...fail(attempt.error ?? '站点解析失败'), attempts: [attempt] }
@@ -571,12 +605,15 @@ export async function resolvePlayUrl(
   if (!force && (direct || isDirectMedia(target))) {
     const unchanged = target === raw
     return {
-      ok: true, url: target, direct: unchanged, ms: Date.now() - started, attempts: [], header, format,
+      ok: true, url: target, direct: unchanged, ms: Date.now() - started, attempts: [], header, format, danmu,
       parseName: unchanged ? undefined : site.name
     }
   }
   const resolved = await resolvePage(target, { flag, prefer }, header, force)
-  return { ...resolved, ms: Date.now() - started, header: { ...header, ...resolved.header }, format: resolved.format ?? format }
+  return {
+    ...resolved, ms: Date.now() - started, header: { ...header, ...resolved.header },
+    format: resolved.format ?? format, danmu: resolved.ok ? resolved.danmu ?? danmu : undefined
+  }
 }
 
 /**
@@ -605,12 +642,13 @@ async function resolvePage(
 
   // 第一步：先自己把播放页读一遍。很多分享页地址就明文写在里面。
   if (!options.prefer && (!force || !isDirectMedia(url))) {
-    const direct = await tryDirect(url, header)
+    const { danmu, ...direct } = await tryDirect(url, header)
     attempts.push(direct)
     if (direct.ok && direct.url) {
       return {
         ok: true,
         url: direct.url,
+        danmu,
         direct: false,
         parseName: direct.name,
         ms: Date.now() - started,
@@ -637,13 +675,14 @@ async function resolvePage(
       attempts.push({ name: item.name, ok: false, ms: 0, error: '整体超时，没轮到这条' })
       continue
     }
-    const attempt = await tryParse(item, url)
+    const { danmu, ...attempt } = await tryParse(item, url)
     attempts.push(attempt)
     await recordStat(item.url, attempt)
     if (attempt.ok && attempt.url) {
       return {
         ok: true,
         url: attempt.url,
+        danmu,
         header: attempt.header,
         format: attempt.format,
         direct: false,

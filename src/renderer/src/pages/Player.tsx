@@ -4,11 +4,12 @@ import { Link, useLocation, useNavigate, useParams, type Location } from 'react-
 import type { ParseResult, Vod } from '@shared/types'
 import { EmptyState } from '@/components/EmptyState'
 import { AiSummary } from '@/components/AiSummary'
+import { DanmuBar } from '@/components/DanmuBar'
 import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/icons'
 import { detailKey, findSourceGroup, useApp } from '@/store/useApp'
 import { createArt } from '@/utils/artplayer'
-import { isDirectMedia, pickPlayableLine, pickSourceEpisode } from '@/utils/media'
+import { danmuTrackKey, isDirectMedia, pickPlayableLine, pickSourceEpisode } from '@/utils/media'
 
 interface SelectedSource {
   route: Location
@@ -57,7 +58,12 @@ export function Player(): JSX.Element {
   const [resolving, setResolving] = useState(false)
   /** 这一次是靠哪条路换出的地址，或者为什么没换出来 */
   const [resolveNote, setResolveNote] = useState('')
-  const [playback, setPlayback] = useState<{ key: string; url: string }>()
+  const [playback, setPlayback] = useState<{
+    key: string
+    url: string
+    art: Artplayer
+    danmu?: ParseResult['danmu']
+  }>()
 
   const initialDetail = details[detailKey(initialSite, initialId)]
   const detail = selected ? details[detailKey(siteKey, vodId)] : initialDetail
@@ -65,7 +71,13 @@ export function Player(): JSX.Element {
   const line = detail?.lines[lineIndex]
   const episode = line?.episodes[epIndex]
   const playbackKey = JSON.stringify([siteKey, vodId, lineIndex, epIndex, episode?.url])
-  const mediaUrl = playback?.key === playbackKey ? playback.url : episode?.url ?? ''
+  const activePlayback = playback?.key === playbackKey ? playback : undefined
+  const mediaUrl = activePlayback?.url ?? episode?.url ?? ''
+  // 原地换源仍是同一集，沿用进入播放页时的本地弹幕。
+  const trackKey = useMemo(
+    () => initialDetail ? danmuTrackKey(initialDetail, Number(params.lineIndex) || 0, Number(params.epIndex) || 0) : '',
+    [initialDetail, params.lineIndex, params.epIndex]
+  )
 
   const referer = useMemo(() => {
     const api = site?.api ?? ''
@@ -139,6 +151,7 @@ export function Player(): JSX.Element {
     setError('')
     setResolving(false)
     setResolveNote('')
+    setPlayback(undefined)
 
     let alive = true
     let art: Artplayer | null = null
@@ -166,10 +179,10 @@ export function Player(): JSX.Element {
       })
     }
 
-    const mount = (url: string, format?: string): void => {
-      setPlayback({ key: playbackKey, url })
+    const mount = (url: string, format?: string, danmu?: ParseResult['danmu']): void => {
       art = createArt(el, { url, format, referer, accent: settings?.accent })
       artRef.current = art
+      setPlayback({ key: playbackKey, url, art, danmu })
       const position = selected?.position ?? 0
       if (position > 0) {
         art.once('video:canplay', () => {
@@ -196,7 +209,7 @@ export function Player(): JSX.Element {
               ? ''
               : `「${r.parseName ?? '解析接口'}」换出了播放地址 · ${r.ms}ms`
           )
-          mount(r.url, r.format)
+          mount(r.url, r.format, r.danmu)
         } else {
           setResolveNote(r.error ?? '没能换出播放地址')
           setError(r.error || '未获取到播放地址')
@@ -371,6 +384,10 @@ export function Player(): JSX.Element {
               </div>
             ) : null}
           </div>
+
+          {trackKey && (
+            <DanmuBar key={trackKey} trackKey={trackKey} art={activePlayback?.art} embedded={activePlayback?.danmu} />
+          )}
 
           {!resolving && resolveNote ? (
             <div className="player-note">

@@ -3,6 +3,8 @@
  * 这里的结构同时兼容 TVBox 既有生态与桌面端扩展字段。
  */
 
+import type { DanmuItem } from './danmu'
+
 /** 桌面端显示分组。保留旧编号，安卓订阅的 type 在导入时按协议映射。 */
 export type SiteType = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
 export type SiteProtocol = 'cms' | 'xml' | 't4' | 'html' | 'spider' | 'js' | 'xbpq' | 'unknown'
@@ -109,6 +111,8 @@ export interface ParseResult {
   direct: boolean
   /** 命中的解析接口名 */
   parseName?: string
+  /** 本次播放响应内嵌的弹幕，不包含远程地址或本地路径 */
+  danmu?: DanmuItem[]
   header?: Record<string, string>
   format?: string
   ms: number

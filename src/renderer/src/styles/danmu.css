@@ -1,0 +1,110 @@
+.danmu-bar {
+  container-type: inline-size;
+  font-size: 13px;
+}
+
+.danmu-row,
+.danmu-sources,
+.danmu-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.danmu-count {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+.danmu-row .btn[aria-expanded='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.danmu-settings {
+  margin-top: var(--gap-s);
+  padding: var(--gap);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.danmu-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--gap) var(--gap-xl);
+}
+
+.danmu-options label {
+  justify-content: space-between;
+}
+
+.danmu-options .input {
+  height: 28px;
+  width: 96px;
+  padding: 0 6px;
+  color: var(--text);
+}
+
+.danmu-options input[type='range'] {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.danmu-options output {
+  min-width: 36px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.danmu-sources {
+  border-top: 1px solid var(--border);
+  margin-top: var(--gap);
+  padding-top: var(--gap-s);
+  flex-wrap: wrap;
+  gap: 0 var(--gap);
+}
+
+.danmu-filename {
+  max-width: 76%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.danmu-warning {
+  font-size: 12px;
+  color: var(--warn);
+}
+
+@container (max-width: 920px) {
+  .danmu-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container (max-width: 470px) {
+  .danmu-options { grid-template-columns: 1fr; }
+  .danmu-row { flex-wrap: wrap; }
+  .danmu-count { order: 1; flex-basis: 100%; }
+  .danmu-row > .btn[aria-expanded] { margin-left: auto; }
+}
+
+.danmu-fullscreen {
+  display: none;
+  gap: 8px;
+  align-items: center;
+  margin-left: 18px;
+  color: #fff;
+  font-size: 13px;
+}
+
+.art-video-player:is(.art-fullscreen, .art-fullscreen-web, :fullscreen) .danmu-fullscreen {
+  display: flex;
+}

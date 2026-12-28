@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron'
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { IPC } from '@shared/ipc'
+import { registerDanmuIpc } from './danmuIpc'
 import { registerUpdateIpc } from './updateIpc'
 import type { AiFrame, AiSummaryInput, AppInfo, FavoriteItem, HistoryItem, SearchOptions, SearchResponse } from '@shared/types'
 import { getVodDetail } from './services/detail'
@@ -137,6 +138,7 @@ async function createWindow(): Promise<void> {
 
 function registerIpc(): void {
   registerUpdateIpc(() => mainWindow)
+  registerDanmuIpc(() => mainWindow)
   ipcMain.handle(IPC.appInfo, (): AppInfo => {
     return {
       version: app.getVersion(),

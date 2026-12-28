@@ -64,11 +64,28 @@ const server = createServer((req, res) => {
     code: 1, class: classes, list: [{ ...row, vod_play_url: '正片$' + origin + '/film.mp4' }]
   }) + ');')
   if (path === '/t4') {
+    if (q.play === 'invalid') return json({
+      url: origin + '/invalid.mp4', danmaku: origin + '/comments.xml', danmu: 'C:/comments.json', danmuku: '{bad'
+    })
+    if (q.play === 'oversized') return json({
+      url: origin + '/large.mp4', danmu: Array(50_001).fill({ time: 3, text: '过多' })
+    })
+    if (q.play === 'parsed') return json({
+      url: 'opaque', playUrl: origin + '/resolve?url=', danmu: '[{"time":5,"text":"保留站点弹幕"}]'
+    })
     if (q.play) return json({ parse: 0, url: ['高清', origin + '/stream'], format: 'application/x-mpegURL',
+      danmaku: '<i><d p="2.5,5,25,16711680,0,0,0,0">内嵌弹幕</d></i>',
       header: JSON.stringify({ Referer: origin + '/ref', Cookie: 'restricted=1' }) })
     return json({ class: classes, list: [row] })
   }
-  if (path === '/resolve') return json({ data: { url: origin + '/resolved.mp4', header: { 'User-Agent': 'Demo' } } })
+  if (path === '/resolve') {
+    if (q.url === 'opaque') return json({ url: origin + '/resolved.mp4' })
+    if (q.url === 'no-video') return json({ danmaku: origin + '/wrong.m3u8', danmu: "location.href='" + origin + "/comments'" })
+    return json({ data: {
+      url: origin + '/resolved.mp4', header: { 'User-Agent': 'Demo' },
+      danmuku: { comments: [{ p: '4,4,255,0', m: '解析弹幕' }] }
+    } })
+  }
   if (path === '/helper.js') return res.end('export const title = "测试剧"')
   if (path === '/row') return json(row)
   if (path === '/spider.js') return res.end(`
@@ -89,7 +106,7 @@ const server = createServer((req, res) => {
       async detail(id) { return this.homeVod() },
       play(flag, id, flags) {
         if (flag !== 'cdn' || id !== 'opaque-id' || !flags.includes('cdn')) throw Error('播放参数错误')
-        return {parse:0,url:'${origin}/js.m3u8'}
+        return {parse:0,url:'${origin}/js.m3u8',danmu:[{time:3,text:'脚本弹幕'}]}
       }
     }
   `)
@@ -178,6 +195,7 @@ test('T4 和站点解析器返回真实地址，敏感请求头只限同一窗�
   assert.equal(result.url, origin + '/stream', result.error)
   assert.ok(calls.some((c) => c.path === '/t4' && c.q.play === 'opaque-id' && c.q.flag === 'cdn'))
   assert.equal(result.format, 'application/x-mpegURL')
+  assert.deepEqual(result.danmu, [{ time: 2.5, text: '内嵌弹幕', mode: 1, color: '#ff0000' }])
   api.registerPlayback(1, result)
   assert.equal(api.playbackHeadersFor(1, result.url).Cookie,'restricted=1')
   assert.deepEqual(api.playbackHeadersFor(1, origin + '/ep.ts'), {Referer:origin+'/ref'})
@@ -186,7 +204,32 @@ test('T4 和站点解析器返回真实地址，敏感请求头只限同一窗�
   const jx = await api.resolvePlayUrl('id?abc=42',{siteKey:'jx'})
   assert.equal(jx.url, origin + '/resolved.mp4')
   assert.equal(jx.header['User-Agent'],'Demo')
+  assert.deepEqual(jx.danmu, [{ time: 4, text: '解析弹幕', mode: 2, color: '#0000ff' }])
+  assert.ok(!('danmu' in jx.attempts[0]))
   assert.ok(calls.some((c) => c.path === '/resolve' && c.q.url === 'id?abc=42'))
+})
+test('内嵌弹幕经过二次解析仍可使用，跳过链接、路径、坏数据和过量弹幕，不增加请求', async () => {
+  const start = calls.length
+  const parsed = await api.resolvePlayUrl('parsed', { siteKey: 't4' })
+  assert.equal(parsed.url, origin + '/resolved.mp4')
+  assert.equal(parsed.danmu[0].text, '保留站点弹幕')
+  for (const id of ['invalid', 'oversized']) {
+    const result = await api.resolvePlayUrl(id, { siteKey: 't4' })
+    assert.equal(result.ok, true, result.error)
+    assert.equal(result.danmu, undefined)
+  }
+  const missing = await api.resolvePlayUrl('no-video', { siteKey: 'jx' })
+  assert.equal(missing.ok, false)
+  assert.deepEqual(calls.slice(start).map((c) => c.path), ['/t4', '/resolve', '/t4', '/t4', '/resolve'])
+})
+test('直接读取 JSON 播放页和使用指定解析器都返回当前弹幕', async () => {
+  const page = await api.resolvePlayUrl(origin + '/resolve')
+  const parser = await api.resolvePlayUrl(origin + '/page', { prefer: '解析' })
+  for (const result of [page, parser]) {
+    assert.equal(result.url, origin + '/resolved.mp4', result.error)
+    assert.equal(result.danmu[0].text, '解析弹幕')
+    assert.ok(!('danmu' in result.attempts[0]))
+  }
 })
 test('JS 授权、模块导入、同步和异步请求、播放、兼容工厂和中断', async () => {
   await api.updateSource(source.id,{allowJs:true})
@@ -197,6 +240,7 @@ test('JS 授权、模块导入、同步和异步请求、播放、兼容工厂�
   const detail = await api.getVodDetail('js','42')
   const play = await api.resolvePlayUrl(detail.lines[0].episodes[0].url, {siteKey:'js',flag:'cdn'})
   assert.equal(play.url,origin+'/js.m3u8',play.error)
+  assert.deepEqual(play.danmu, [{ time: 3, text: '脚本弹幕', mode: 0, color: '#ffffff' }])
   assert.equal((await api.testSite('js')).ok,true)
   const legacy = await api.searchSite(await api.getSite('legacy'),'测试')
   assert.equal(legacy.list[0]?.vod_name,'legacy',legacy.message)

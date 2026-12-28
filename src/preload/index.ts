@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '@shared/ipc'
+import type { DanmuTrack } from '@shared/danmu'
 import type { UpdateAsset, UpdateInfo } from '@shared/update'
 import type {
   AiFrame,
@@ -172,6 +173,12 @@ const api = {
     detect: (): Promise<PlayerInfo[]> => ipcRenderer.invoke(IPC.playerDetect),
     open: (url: string, title: string): Promise<{ player: string; args: string[] }> =>
       ipcRenderer.invoke(IPC.playerOpen, url, title)
+  },
+
+  danmu: {
+    get: (key: string): Promise<DanmuTrack> => ipcRenderer.invoke(IPC.danmuGet, key),
+    importFile: (key: string): Promise<DanmuTrack | null> => ipcRenderer.invoke(IPC.danmuImportFile, key),
+    clear: (key: string): Promise<DanmuTrack> => ipcRenderer.invoke(IPC.danmuClear, key)
   },
 
   parse: {

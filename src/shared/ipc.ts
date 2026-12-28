@@ -58,6 +58,10 @@ export const IPC = {
   playerDetect: 'player:detect',
   playerOpen: 'player:open',
 
+  danmuGet: 'danmu:get',
+  danmuImportFile: 'danmu:import-file',
+  danmuClear: 'danmu:clear',
+
   parseList: 'parse:list',
   parseResolve: 'parse:resolve',
   parseTest: 'parse:test',

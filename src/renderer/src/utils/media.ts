@@ -1,4 +1,4 @@
-import type { Episode, Line } from '@shared/types'
+import type { Episode, Line, VodDetail } from '@shared/types'
 
 /** 看起来像视频直链的地址；不是直链的大概率得走解析接口（M4）或外部播放器 */
 export function isDirectMedia(url: string): boolean {
@@ -27,6 +27,21 @@ export function pickPlayableLine(lines: Line[]): number {
 function episodeNumber(name: string): number | undefined {
   const match = /^(?:第|EP)?\s*(\d+)\s*(?:集|话|期)?$/i.exec(name.trim())
   return match ? Number(match[1]) : undefined
+}
+
+/** 用片名、年份和集号关联本地弹幕，临时播放地址和线路切换不影响归档。 */
+export function danmuTrackKey(detail: VodDetail, lineIndex: number, epIndex: number): string {
+  const normalize = (value: string): string => value.trim().replace(/\s+/g, ' ').toLowerCase()
+  const title = normalize(detail.vod_name)
+  const episodes = detail.lines[lineIndex]?.episodes ?? []
+  const label = (name: string): string | number => episodeNumber(name) ?? normalize(name)
+  const part = label(episodes[epIndex]?.name ?? '')
+  // 部分线路给每一集都取名「正片」。遇到重复标签再按位置区分。
+  const repeated = episodes.some((item, index) => index !== epIndex && label(item.name) === part)
+  return JSON.stringify([
+    title || [detail.siteKey, detail.vod_id], String(detail.vod_year ?? '').trim(),
+    part, repeated || part === '' ? epIndex : null
+  ])
 }
 
 /** 换源时先匹配当前集，再按位置兼容没有集号的片源。同等条件优先直链。 */
